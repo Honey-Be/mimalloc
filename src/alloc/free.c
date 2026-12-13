@@ -126,43 +126,153 @@ static inline void mi_free_block_local(mi_page_t* page, mi_block_t* block, bool 
 static mi_decl_func_align void mi_decl_noinline mi_free_try_collect_mt(mi_page_t* page, mi_block_t* mt_free, bool allow_reclaim) mi_attr_noexcept;
 
 // fip-beam: per-thread batching of cross-thread frees (opt-in, see `mi_thread_free_batch`).
-// Consecutive frees of blocks owned by another thread that land in the same page are chained locally and
-// pushed onto the page's thread-free list with a single CAS when the page changes, the batch is full, or on
-// an explicit flush. A batched block counts as still in use by its owner until the flush, so the owner must not
-// destroy or reset the heap of such a page before the batching thread has flushed.
+// Frees of blocks owned by another thread are chained locally per page and pushed onto the page's thread-free
+// list with a single CAS. The batch is a small fully associative cache of `slots` pages (most recent slot is
+// checked first, then a linear scan): a slot is pushed when it is evicted (round-robin) for another page,
+// when it holds `max` blocks, or on an explicit flush.
+// A batched block counts as still in use by its owner until the flush, so the owner must not destroy or reset
+// the heap of such a page before the batching thread has flushed.
 #ifndef MI_FREE_BATCH_MAX
-#define MI_FREE_BATCH_MAX  (256)
+#define MI_FREE_BATCH_MAX    (256)     // default blocks per slot
 #endif
-typedef struct mi_free_batch_s {
+#ifndef MI_FREE_BATCH_SLOTS
+#define MI_FREE_BATCH_SLOTS  (1)       // default number of slots
+#endif
+#define MI_FREE_BATCH_SLOTS_MAX  (16)
+#ifndef MI_FREE_BATCH_THRASH
+#define MI_FREE_BATCH_THRASH     (16)     // consecutive short evictions before bypassing
+#endif
+#ifndef MI_FREE_BATCH_SHORT
+#define MI_FREE_BATCH_SHORT      (8)      // an evicted chain shorter than this saved too few CAS operations
+#endif
+#ifndef MI_FREE_BATCH_BYPASS
+#define MI_FREE_BATCH_BYPASS     (1024)   // frees that bypass the batch after thrashing
+#endif
+#define MI_FREE_BATCH_MAX_LIMIT  (1u<<16)
+typedef struct mi_free_batch_slot_s {
   mi_page_t*  page;
   mi_block_t* head;
   mi_block_t* tail;
-  size_t      count;
+  uint32_t    count;
   bool        allow_reclaim;
+} mi_free_batch_slot_t;
+typedef struct mi_free_batch_s {
   bool        enabled;
+  bool        configured;
+  uint32_t    max;          // blocks per slot
+  uint32_t    nslots;       // slots in use (1 .. MI_FREE_BATCH_SLOTS_MAX)
+  uint32_t    last;         // most recently used slot
+  uint32_t    victim;       // next slot to evict (round-robin)
+  uint32_t    thrash;       // short evictions since the last useful eviction
+  uint32_t    bypass;       // frees left that skip the batch (set when the slots thrash)
+  size_t      pending;      // blocks in all slots (so an empty flush is O(1))
+  size_t      pushes;       // statistics: number of chains pushed (CAS operations)
+  size_t      batched;      // statistics: number of blocks that went through the batch
+  size_t      bypassed;     // statistics: number of times the batch was bypassed because of thrashing
+  mi_free_batch_slot_t slot[MI_FREE_BATCH_SLOTS_MAX];
 } mi_free_batch_t;
 static mi_decl_thread mi_free_batch_t mi_free_batch;
 
 static inline void mi_free_push_mt(mi_page_t* page, mi_block_t* head, mi_block_t* tail, bool allow_reclaim) mi_attr_noexcept;
 
+static mi_decl_noinline void mi_free_batch_slot_flush(mi_free_batch_t* b, mi_free_batch_slot_t* s) mi_attr_noexcept {
+  mi_page_t* const page = s->page;
+  if (page == NULL) return;
+  mi_block_t* const head = s->head;
+  mi_block_t* const tail = s->tail;
+  const bool allow_reclaim = s->allow_reclaim;
+  mi_assert_internal(b->pending >= s->count);
+  b->pending -= s->count;
+  b->pushes++;
+  s->page = NULL; s->head = NULL; s->tail = NULL; s->count = 0;
+  mi_free_push_mt(page, head, tail, allow_reclaim);
+}
+
 void _mi_free_batch_flush(void) mi_attr_noexcept {
   mi_free_batch_t* const b = &mi_free_batch;
-  mi_page_t* const page = b->page;
-  if (page == NULL) return;
-  mi_block_t* const head = b->head;
-  mi_block_t* const tail = b->tail;
-  const bool allow_reclaim = b->allow_reclaim;
-  b->page = NULL; b->head = NULL; b->tail = NULL; b->count = 0;
-  mi_free_push_mt(page, head, tail, allow_reclaim);
+  if (b->pending == 0) return;
+  for (size_t i = 0; i < b->nslots; i++) {
+    mi_free_batch_slot_flush(b, &b->slot[i]);
+  }
+  mi_assert_internal(b->pending == 0);
 }
 
 void mi_thread_free_flush(void) mi_attr_noexcept {
   _mi_free_batch_flush();
 }
 
+static void mi_free_batch_configure(mi_free_batch_t* b, size_t max_count, size_t slots) {
+  if (max_count == 0) { max_count = MI_FREE_BATCH_MAX; }
+  if (max_count > MI_FREE_BATCH_MAX_LIMIT) { max_count = MI_FREE_BATCH_MAX_LIMIT; }
+  if (slots == 0) { slots = MI_FREE_BATCH_SLOTS; }
+  if (slots > MI_FREE_BATCH_SLOTS_MAX) { slots = MI_FREE_BATCH_SLOTS_MAX; }
+  b->max = (uint32_t)max_count;
+  b->nslots = (uint32_t)slots;
+  b->last = 0; b->victim = 0; b->thrash = 0; b->bypass = 0;
+  b->configured = true;
+}
+
 void mi_thread_free_batch(bool enable) mi_attr_noexcept {
+  mi_free_batch_t* const b = &mi_free_batch;
   if (!enable) { _mi_free_batch_flush(); }
-  mi_free_batch.enabled = enable;
+  else if (!b->configured) { mi_free_batch_configure(b, 0, 0); }
+  b->enabled = enable;
+}
+
+void mi_thread_free_batch_config(size_t max_count, size_t slots) mi_attr_noexcept {
+  mi_free_batch_t* const b = &mi_free_batch;
+  _mi_free_batch_flush();
+  mi_free_batch_configure(b, max_count, slots);
+}
+
+size_t mi_thread_free_batch_pending(void) mi_attr_noexcept {
+  return mi_free_batch.pending;
+}
+
+void mi_thread_free_batch_stats(size_t* batched, size_t* pushes, size_t* bypassed) mi_attr_noexcept {
+  if (batched != NULL)  { *batched = mi_free_batch.batched; }
+  if (pushes != NULL)   { *pushes = mi_free_batch.pushes; }
+  if (bypassed != NULL) { *bypassed = mi_free_batch.bypassed; }
+}
+
+static mi_decl_noinline mi_free_batch_slot_t* mi_free_batch_find(mi_free_batch_t* b, mi_page_t* page, bool allow_reclaim) mi_attr_noexcept {
+  const uint32_t n = b->nslots;
+  for (uint32_t i = 0; i < n; i++) {
+    mi_free_batch_slot_t* const s = &b->slot[i];
+    if (s->page == page && s->allow_reclaim == allow_reclaim) { b->last = i; return s; }
+  }
+  // not found: take an empty slot, or evict one round-robin
+  uint32_t k = n;
+  for (uint32_t i = 0; i < n; i++) { if (b->slot[i].page == NULL) { k = i; break; } }
+  if (k == n) { k = b->victim; b->victim = (k + 1 < n ? k + 1 : 0); }
+  mi_free_batch_slot_t* const s = &b->slot[k];
+  // thrash detection: when evicted slots keep holding only a few blocks, the frees interleave more pages than
+  // there are slots and batching only adds work; then bypass the batch for a while
+  if (s->page != NULL) {
+    if (s->count < MI_FREE_BATCH_SHORT) {
+      if (++b->thrash >= MI_FREE_BATCH_THRASH) { b->thrash = 0; b->bypass = MI_FREE_BATCH_BYPASS; b->bypassed++; }
+    }
+    else { b->thrash = 0; }
+  }
+  mi_free_batch_slot_flush(b, s);
+  s->page = page;
+  s->allow_reclaim = allow_reclaim;
+  b->last = k;
+  return s;
+}
+
+static inline void mi_free_batch_add(mi_free_batch_t* b, mi_page_t* page, mi_block_t* block, bool allow_reclaim) mi_attr_noexcept {
+  mi_free_batch_slot_t* s = &b->slot[b->last];
+  if mi_unlikely(s->page != page || s->allow_reclaim != allow_reclaim) {
+    s = mi_free_batch_find(b, page, allow_reclaim);
+  }
+  if (s->head == NULL) { s->tail = block; }
+  mi_block_set_next(page, block, s->head);
+  s->head = block;
+  s->count++;
+  b->pending++;
+  b->batched++;
+  if mi_unlikely(s->count >= b->max) { mi_free_batch_slot_flush(b, s); }
 }
 
 // Free a block multi-threaded
@@ -189,19 +299,11 @@ void mi_free_block_mt(mi_page_t* page, mi_block_t* block, bool was_guarded, bool
   // batch it locally?
   mi_free_batch_t* const b = &mi_free_batch;
   if mi_unlikely(b->enabled && !memtag) {
-    if (b->page != page || b->count >= MI_FREE_BATCH_MAX || b->allow_reclaim != allow_reclaim) {
-      _mi_free_batch_flush();
-      b->page = page;
-      b->allow_reclaim = allow_reclaim;
-      b->tail = block;
-      mi_block_set_next(page, block, NULL);
+    if mi_likely(b->bypass == 0) {
+      mi_free_batch_add(b, page, block, allow_reclaim);
+      return;
     }
-    else {
-      mi_block_set_next(page, block, b->head);
-    }
-    b->head = block;
-    b->count++;
-    return;
+    b->bypass--;
   }
 
   // push atomically on the page thread free list

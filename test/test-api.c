@@ -70,6 +70,8 @@ static bool test_heap_transfer(void);
 static bool test_heap_transfer_xthread(void);
 static bool test_free_batch(void);
 static bool test_free_batch_abandoned(void);
+static bool test_free_batch_slots(void);
+static bool test_free_batch_thrash(void);
 static bool test_heap_sort_free_lists(void);
 static bool test_heap_destroy_stale_theap(void);
 static bool test_thread_done_no_reinit(void);
@@ -522,6 +524,8 @@ int main(void) {
   CHECK_THREADS("heap-transfer-xthread", test_heap_transfer_xthread());
   CHECK_THREADS("free-batch", test_free_batch());
   CHECK_THREADS("free-batch-abandoned", test_free_batch_abandoned());
+  CHECK_THREADS("free-batch-slots", test_free_batch_slots());
+  CHECK_THREADS("free-batch-thrash", test_free_batch_thrash());
   CHECK("heap-sort-free-lists", test_heap_sort_free_lists());
 
   CHECK_BODY("heap_aligned1") {
@@ -1844,6 +1848,67 @@ static bool test_free_batch_abandoned(void) {
   ok = ok && mi_run_on_thread(&batch_free_main_fun);
   ok = ok && (batch_live_blocks(batch_heap) == 0);
   mi_heap_delete(batch_heap);
+  return ok;
+}
+
+// several page slots: frees that alternate between pages of different size classes stay batched
+static bool batch_slots_ok = false;
+static bool batch_slots_free_fun(void) {
+  mi_thread_free_batch_config(8, 4);
+  mi_thread_free_batch(true);
+  size_t b0 = 0, p0 = 0; mi_thread_free_batch_stats(&b0, &p0, NULL);
+  bool ok = true;
+  size_t i = 0;
+  for (; i < BATCH_N/2; i++) { mi_free(batch_ps[i]); }
+  ok = ok && (mi_thread_free_batch_pending() > 0 && mi_thread_free_batch_pending() <= 4*8);
+  for (; i < BATCH_N; i++) { mi_free(batch_ps[i]); }
+  size_t b1 = 0, p1 = 0; mi_thread_free_batch_stats(&b1, &p1, NULL);
+  mi_thread_free_flush();
+  ok = ok && (mi_thread_free_batch_pending() == 0);
+  ok = ok && (b1 - b0 == BATCH_N) && (p1 - p0 < BATCH_N/4);   // far fewer pushes than blocks
+  mi_thread_free_batch(false);
+  mi_thread_free_batch_config(0, 0);
+  batch_slots_ok = ok;
+  return ok;
+}
+static bool test_free_batch_slots(void) {
+  mi_heap_t* heap = mi_heap_new();
+  if (heap == NULL) return false;
+  for (size_t i = 0; i < BATCH_N; i++) {
+    batch_ps[i] = mi_heap_malloc(heap, 16 + (i % 3) * 32);   // three size classes interleaved
+    if (batch_ps[i] == NULL) return false;
+  }
+  bool ok = mi_run_on_thread(&batch_slots_free_fun) && batch_slots_ok;
+  mi_heap_collect(heap, true);
+  ok = ok && (batch_live_blocks(heap) == 0);
+  mi_heap_destroy(heap);
+  return ok;
+}
+
+// more interleaved pages than slots: the batch detects thrashing and bypasses itself, and all blocks are still freed
+static bool batch_thrash_free_fun(void) {
+  mi_thread_free_batch_config(64, 2);
+  mi_thread_free_batch(true);
+  size_t x0 = 0; mi_thread_free_batch_stats(NULL, NULL, &x0);
+  for (size_t i = 0; i < BATCH_N; i++) { mi_free(batch_ps[i]); }
+  size_t x1 = 0; mi_thread_free_batch_stats(NULL, NULL, &x1);
+  mi_thread_free_batch(false);
+  mi_thread_free_batch_config(0, 0);
+  batch_slots_ok = (x1 > x0);
+  return true;
+}
+static bool test_free_batch_thrash(void) {
+  mi_heap_t* heap = mi_heap_new();
+  if (heap == NULL) return false;
+  for (size_t i = 0; i < BATCH_N; i++) {
+    batch_ps[i] = mi_heap_malloc(heap, 16 + (i % 5) * 32);   // five size classes interleaved, two slots
+    if (batch_ps[i] == NULL) return false;
+  }
+  batch_slots_ok = false;
+  bool ok = mi_run_on_thread(&batch_thrash_free_fun) && batch_slots_ok;
+  mi_heap_collect(heap, true);
+  ok = ok && (batch_live_blocks(heap) == 0);
+  mi_heap_destroy(heap);
   return ok;
 }
 

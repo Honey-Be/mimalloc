@@ -267,6 +267,9 @@ mi_decl_export bool mi_heap_transfer(mi_heap_t* dst, mi_heap_t* src); // move al
 mi_decl_export void mi_heap_sort_free_lists(mi_heap_t* heap);    // address-order the free lists of the pages this thread owns in `heap` (locality)
 mi_decl_export void mi_thread_free_batch(bool enable) mi_attr_noexcept;  // batch this thread's cross-thread frees per page (disabling flushes)
 mi_decl_export void mi_thread_free_flush(void) mi_attr_noexcept;         // push this thread's batched cross-thread frees
+mi_decl_export void mi_thread_free_batch_config(size_t max_count, size_t slots) mi_attr_noexcept;  // blocks per slot and number of page slots (0 = default; flushes first)
+mi_decl_export size_t mi_thread_free_batch_pending(void) mi_attr_noexcept;  // blocks batched but not yet pushed
+mi_decl_export void mi_thread_free_batch_stats(size_t* batched, size_t* pushes, size_t* bypassed) mi_attr_noexcept;  // this thread so far: blocks batched, chains pushed, times the batch was bypassed (thrashing)
 mi_decl_export void mi_thread_heap_release(mi_heap_t* heap) mi_attr_noexcept;  // the calling thread promises to no longer allocate in the heap (but blocks can still be freed)
 
 mi_decl_export void mi_heap_set_numa_affinity(mi_heap_t* heap, int numa_node);
