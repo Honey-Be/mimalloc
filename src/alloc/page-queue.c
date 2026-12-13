@@ -69,6 +69,16 @@ static size_t mi_bin(size_t size) {
     if (wsize <= 16) { wsize = (wsize+3)&~3; } // round to 4x word sizes
     #endif
     wsize--;
+    #if MI_FINE_BINS
+    // fip-beam: above 16 words use the top 4 bits (8 bins per doubling, ~6.25% worst internal fragmentation);
+    // 9..16 words keep the usual double-word bins (10,12,14,16) so all blocks of 16+ bytes stay 16-byte aligned
+    {
+      const size_t b = (MI_SIZE_BITS - 1 - mi_clz(wsize));  // note: wsize >= 8, so b >= 3
+      const size_t bin = (b == 3 ? 9 + ((wsize >> 1) & 0x03) : 13 + ((b - 4) << 3) + ((wsize >> (b - 3)) & 0x07));
+      mi_assert_internal(bin > 8 && bin < MI_BIN_HUGE);
+      return bin;
+    }
+    #endif
     // find the highest bit
     const size_t b = (MI_SIZE_BITS - 1 - mi_clz(wsize));  // note: wsize != 0
     // and use the top 3 bits to determine the bin (~12.5% worst internal fragmentation).

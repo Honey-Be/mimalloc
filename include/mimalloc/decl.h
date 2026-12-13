@@ -165,6 +165,12 @@ mi_decl_noreturn mi_decl_cold void _mi_assert_fail(const char* assertion, const 
 #define MI_INIT256(x) MI_INIT128(x),MI_INIT128(x)
 
 #define MI_INIT74(x)  MI_INIT64(x),MI_INIT8(x),x(),x()
+#define MI_INIT110(x) MI_INIT64(x),MI_INIT32(x),MI_INIT8(x),MI_INIT6(x)
+#if defined(MI_FINE_BINS) && MI_FINE_BINS
+#define MI_INIT_BINS(x)  MI_INIT110(x)   // MI_BIN_HUGE+1 entries
+#else
+#define MI_INIT_BINS(x)  MI_INIT74(x)
+#endif
 #define MI_INIT5(x)   MI_INIT4(x),x()
 #define MI_INIT6(x)   MI_INIT4(x),x(),x()
 

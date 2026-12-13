@@ -86,6 +86,26 @@ static const mi_page_t mi_page_empty = {
 
 // Empty page queues for every bin
 #define QNULL(sz)  { NULL, NULL, 0, (sz)*sizeof(size_t), 0 }
+#if MI_FINE_BINS
+#define MI_PAGE_QUEUES_EMPTY \
+  { QNULL(1), \
+    QNULL(     1), QNULL(     2), QNULL(     3), QNULL(     4), QNULL(     5), QNULL(     6), QNULL(     7), QNULL(     8), /* 8 */ \
+    QNULL(    10), QNULL(    12), QNULL(    14), QNULL(    16), QNULL(    18), QNULL(    20), QNULL(    22), QNULL(    24), /* 16 */ \
+    QNULL(    26), QNULL(    28), QNULL(    30), QNULL(    32), QNULL(    36), QNULL(    40), QNULL(    44), QNULL(    48), /* 24 */ \
+    QNULL(    52), QNULL(    56), QNULL(    60), QNULL(    64), QNULL(    72), QNULL(    80), QNULL(    88), QNULL(    96), /* 32 */ \
+    QNULL(   104), QNULL(   112), QNULL(   120), QNULL(   128), QNULL(   144), QNULL(   160), QNULL(   176), QNULL(   192), /* 40 */ \
+    QNULL(   208), QNULL(   224), QNULL(   240), QNULL(   256), QNULL(   288), QNULL(   320), QNULL(   352), QNULL(   384), /* 48 */ \
+    QNULL(   416), QNULL(   448), QNULL(   480), QNULL(   512), QNULL(   576), QNULL(   640), QNULL(   704), QNULL(   768), /* 56 */ \
+    QNULL(   832), QNULL(   896), QNULL(   960), QNULL(  1024), QNULL(  1152), QNULL(  1280), QNULL(  1408), QNULL(  1536), /* 64 */ \
+    QNULL(  1664), QNULL(  1792), QNULL(  1920), QNULL(  2048), QNULL(  2304), QNULL(  2560), QNULL(  2816), QNULL(  3072), /* 72 */ \
+    QNULL(  3328), QNULL(  3584), QNULL(  3840), QNULL(  4096), QNULL(  4608), QNULL(  5120), QNULL(  5632), QNULL(  6144), /* 80 */ \
+    QNULL(  6656), QNULL(  7168), QNULL(  7680), QNULL(  8192), QNULL(  9216), QNULL( 10240), QNULL( 11264), QNULL( 12288), /* 88 */ \
+    QNULL( 13312), QNULL( 14336), QNULL( 15360), QNULL( 16384), QNULL( 18432), QNULL( 20480), QNULL( 22528), QNULL( 24576), /* 96 */ \
+    QNULL( 26624), QNULL( 28672), QNULL( 30720), QNULL( 32768), QNULL( 36864), QNULL( 40960), QNULL( 45056), QNULL( 49152), /* 104 */ \
+    QNULL( 53248), QNULL( 57344), QNULL( 61440), QNULL( 65536), /* 108 */ \
+    QNULL(MI_LARGE_MAX_OBJ_WSIZE + 1  /* Huge queue */), \
+    QNULL(MI_LARGE_MAX_OBJ_WSIZE + 2) /* Full queue */ }
+#else
 #define MI_PAGE_QUEUES_EMPTY \
   { QNULL(1), \
     QNULL(     1), QNULL(     2), QNULL(     3), QNULL(     4), QNULL(     5), QNULL(     6), QNULL(     7), QNULL(     8), /* 8 */ \
@@ -99,6 +119,7 @@ static const mi_page_t mi_page_empty = {
     QNULL(163840), QNULL(196608), QNULL(229376), QNULL(262144), QNULL(327680), QNULL(393216), QNULL(458752), QNULL(524288), /* 72 */ \
     QNULL(MI_LARGE_MAX_OBJ_WSIZE + 1  /* 655360, Huge queue */), \
     QNULL(MI_LARGE_MAX_OBJ_WSIZE + 2) /* Full queue */ }
+#endif
 
 #define MI_STAT_COUNT_NULL()  {0,0,0}
 
@@ -110,8 +131,8 @@ static const mi_page_t mi_page_empty = {
   MI_STAT_FIELDS()                    /* regular stat fields */ \
   { MI_INIT4(MI_STAT_COUNT_NULL) },   /* stat reserved */ \
   { { 0 }, { 0 }, { 0 }, { 0 } },     /* stat counter reserved */ \
-  { MI_INIT74(MI_STAT_COUNT_NULL) },  /* malloc_bins */ \
-  { MI_INIT74(MI_STAT_COUNT_NULL) },  /* page bins   */ \
+  { MI_INIT_BINS(MI_STAT_COUNT_NULL) },  /* malloc_bins */ \
+  { MI_INIT_BINS(MI_STAT_COUNT_NULL) },  /* page bins   */ \
   { MI_INIT5(MI_STAT_COUNT_NULL) }    /* chunk bins  */
 
 #define MI_STATS_NULL \

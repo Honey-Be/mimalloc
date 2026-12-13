@@ -246,8 +246,22 @@ terms of the MIT license. A copy of the license can be found in the file
 
 
 // Maximum number of size classes. (spaced exponentially in 12.5% increments)
+#ifndef MI_FINE_BINS
+#define MI_FINE_BINS 0
+#endif
+// fip-beam: with `MI_FINE_BINS=1` there are 8 size classes per doubling above 128 bytes (~6.25% worst internal fragmentation);
+// below that the bins stay as usual (so blocks of 16 bytes or more stay 16-byte aligned)
+#if MI_FINE_BINS
+#if defined(MI_ALIGN2W) || defined(MI_ALIGN4W)
+#error "MI_FINE_BINS is not supported with MI_ALIGN2W or MI_ALIGN4W"
+#endif
+#if MI_BIN_HUGE != 109U
+#error "mimalloc internal: expecting 109 bins"
+#endif
+#else
 #if MI_BIN_HUGE != 73U
 #error "mimalloc internal: expecting 73 bins"
+#endif
 #endif
 #define MI_BIN_FULL  (MI_BIN_HUGE+1)
 #define MI_BIN_COUNT (MI_BIN_FULL+1)
@@ -328,7 +342,13 @@ terms of the MIT license. A copy of the license can be found in the file
 #endif
 
 // static invariant: MI_MAX_SINGLETON_BIN >= _mi_bin(MI_LARGE_MAX_OBJ_SIZE) (See heap/process.c for the size bins)
-#if (MI_LARGE_MAX_OBJ_WSIZE <= 8192)     // 64 KiB
+#if MI_FINE_BINS && (MI_LARGE_MAX_OBJ_WSIZE <= 8192)
+#define MI_MAX_SINGLETON_BIN   (84)
+#elif MI_FINE_BINS && (MI_LARGE_MAX_OBJ_WSIZE <= 32768)
+#define MI_MAX_SINGLETON_BIN   (100)
+#elif MI_FINE_BINS && (MI_LARGE_MAX_OBJ_WSIZE <= 65536)
+#define MI_MAX_SINGLETON_BIN   (108)
+#elif (MI_LARGE_MAX_OBJ_WSIZE <= 8192)     // 64 KiB
 #define MI_MAX_SINGLETON_BIN   (48)
 #elif (MI_LARGE_MAX_OBJ_WSIZE <= 32768)  // 256KiB
 #define MI_MAX_SINGLETON_BIN   (56)

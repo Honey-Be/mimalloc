@@ -106,7 +106,11 @@ typedef enum mi_chunkbin_e {
 
 
 // Define the statistics structure
+#if defined(MI_FINE_BINS) && MI_FINE_BINS
+#define MI_BIN_HUGE             (109U)  // fip-beam: 8 size classes per doubling above 128 bytes (see config.h)
+#else
 #define MI_BIN_HUGE             (73U)   // see types.h
+#endif
 #define MI_STAT_COUNT(stat)     mi_stat_count_t stat;
 #define MI_STAT_COUNTER(stat)   mi_stat_counter_t stat;
 

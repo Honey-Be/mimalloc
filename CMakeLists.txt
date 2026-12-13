@@ -73,6 +73,7 @@ option_list(MI_OPT_FREE_SMALL "DEFAULT;OFF;ON" "Use aligned `mi_free_small` with
 # deprecated options
 option(MI_USE_LIBATOMIC       "Deprecated: Explicitly link with -latomic (on older systems) (deprecated and detected automatically)" OFF)
 option(MI_DEBUG_INTERNAL      "Deprecated: Enable assertion and internal invariant checks (use MI_DEBUG=INTERNAL instead)" OFF)
+option(MI_FINE_BINS          "fip-beam: use 8 size classes per doubling (instead of 4)" OFF)
 option(MI_DEBUG_FULL          "Deprecated: Enable assertion checks and expensive internal heap invariant checking (use MI_DEBUG=FULL instead)" OFF)
 option(MI_CHECK_FULL          "Deprecated: Use full internal invariant checking in DEBUG mode (use MI_DEBUG=FULL instead)" OFF)
 option(MI_SECURE_FULL         "Deprecated: Use full security mitigations including guard pages at the end of each mimalloc page (may be expensive) (use MI_SECURE=FULL instead)" OFF)
@@ -536,6 +537,11 @@ elseif(MI_DEBUG)
 elseif(NOT CMAKE_CONFIGURATION_TYPES)
   message(STATUS "Disable assertion checks (MI_DEBUG=${MI_DEBUG})")
   list(APPEND mi_defines NDEBUG=1)
+endif()
+
+if(MI_FINE_BINS)
+  message(STATUS "Use fine size classes (MI_FINE_BINS=ON)")
+  list(APPEND mi_defines MI_FINE_BINS=1)
 endif()
 
 if(MI_GUARDED STREQUAL "DEFAULT")
