@@ -400,6 +400,48 @@ void mi_heap_delete(mi_heap_t* heap) {
   mi_heap_free(heap,true /* acquire subproc->heaps_lock */);
 }
 
+// Move all live blocks (pages) of `src` into `dst` and delete `src`.
+// This generalizes `mi_heap_delete` (which always moves into the main heap) and allows a
+// region-style hand-over: a runtime can build a value in a fresh heap and give the whole region
+// to its new owner in O(pages) instead of re-allocating or tracking it per block. Afterwards a
+// later `mi_heap_destroy(dst)` also frees the absorbed blocks.
+// Returns `false` (and leaves both heaps untouched) if the heaps cannot be combined.
+bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src) {
+  if (!mi_heap_handle_is_valid(dst) || !mi_heap_handle_is_valid(src)) return false;
+  if (dst == src) {
+    _mi_warning_message("cannot absorb a heap into itself\n");
+    return false;
+  }
+  if (mi_is_heap_main(src)) {
+    _mi_warning_message("cannot absorb the main heap\n");
+    return false;
+  }
+  if (dst->subproc != src->subproc) {
+    _mi_warning_message("cannot absorb a heap of another subprocess\n");
+    return false;
+  }
+  if (dst->exclusive_arena != src->exclusive_arena && dst->exclusive_arena != NULL) {
+    // pages of `src` could live outside the exclusive arena of `dst`
+    _mi_warning_message("cannot absorb a heap into a heap with a different exclusive arena\n");
+    return false;
+  }
+  if (mi_heap_qsbr_is_enabled(src) || mi_heap_qsbr_is_enabled(dst)) {
+    _mi_warning_message("cannot absorb QSBR heaps\n");
+    return false;
+  }
+  if (dst->is_deleted) return false;
+  if (!mi_heap_can_delete(src)) return false;
+  // same steps as `mi_heap_delete` but with `dst` as the target
+  _mi_theap_release(_mi_heap_theap_peek(src), NULL);
+  #if MI_DEBUG
+  mi_heap_check_released(src);
+  #endif
+  mi_heap_free_theaps(src);
+  _mi_heap_move_pages(src, dst);
+  mi_heap_free(src, true /* acquire subproc->heaps_lock */);
+  return true;
+}
+
 void _mi_heap_force_destroy(mi_heap_t* heap, bool acquire_heaps_lock) {
   if (heap==NULL) return;
   mi_heap_free_theaps(heap);

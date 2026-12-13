@@ -62,6 +62,8 @@ bool test_stl_theap_allocator4(void);
 static bool test_zero_aligned_first(void);
 static bool test_aligned_all(void);
 static bool test_heap_destroy_xthread_free(void);
+static bool test_heap_absorb(void);
+static bool test_heap_absorb_xthread(void);
 static bool test_heap_destroy_stale_theap(void);
 static bool test_thread_done_no_reinit(void);
 static bool test_collect_fresh_thread(void);
@@ -504,6 +506,9 @@ int main(void) {
     if (heap != NULL) { mi_heap_destroy(heap); }
   }
   #endif
+
+  CHECK("heap-absorb", test_heap_absorb());
+  CHECK_THREADS("heap-absorb-xthread", test_heap_absorb_xthread());
 
   CHECK_BODY("heap_aligned1") {
     mi_heap_t* heap = mi_heap_new();
@@ -1536,4 +1541,79 @@ static bool test_heap_delete_concurrent_free(void) {
   }
   mi_option_set(mi_option_disallow_arena_alloc, disallow_arena_alloc);
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// mi_heap_absorb: move all live blocks of one heap into another (region hand-over)
+// ---------------------------------------------------------------------------
+#define ABSORB_N  2000
+
+static bool absorb_fill(mi_heap_t* heap, void** ps, size_t n, uint8_t tag) {
+  for (size_t i = 0; i < n; i++) {
+    const size_t size = 16 + (i % 7) * 24 + (i % 97 == 0 ? 70000 : 0);  // mostly small, a few large blocks
+    ps[i] = mi_heap_malloc(heap, size);
+    if (ps[i] == NULL) return false;
+    memset(ps[i], tag, 16);
+  }
+  return true;
+}
+static bool absorb_check(mi_heap_t* heap, void** ps, size_t n, uint8_t tag) {
+  for (size_t i = 0; i < n; i++) {
+    if (!mi_heap_contains(heap, ps[i])) return false;
+    const uint8_t* b = (const uint8_t*)ps[i];
+    for (size_t j = 0; j < 16; j++) { if (b[j] != tag) return false; }
+  }
+  return true;
+}
+
+static bool test_heap_absorb(void) {
+  static void* a[ABSORB_N];
+  static void* b[ABSORB_N];
+  bool ok = true;
+  mi_heap_t* dst = mi_heap_new();
+  mi_heap_t* src = mi_heap_new();
+  mi_heap_t* src2 = mi_heap_new();
+  if (dst == NULL || src == NULL || src2 == NULL) return false;
+  ok = ok && absorb_fill(dst, a, ABSORB_N, 0xA1);
+  ok = ok && absorb_fill(src, b, ABSORB_N, 0xB2);
+  // free every third block of src before the hand-over (pages with free space are moved as well)
+  for (size_t i = 0; i < ABSORB_N; i += 3) { mi_free(b[i]); b[i] = NULL; }
+  // invalid combinations are rejected and leave the heaps intact
+  ok = ok && !mi_heap_absorb(dst, dst);
+  ok = ok && !mi_heap_absorb(dst, mi_heap_main());
+  ok = ok && mi_heap_contains(src, b[1]);
+  // hand-over
+  ok = ok && mi_heap_absorb(dst, src);
+  size_t live = 0;
+  for (size_t i = 0; i < ABSORB_N; i++) { if (b[i] != NULL) { b[live++] = b[i]; } }
+  ok = ok && absorb_check(dst, a, ABSORB_N, 0xA1);
+  ok = ok && absorb_check(dst, b, live, 0xB2);
+  // dst keeps allocating after the absorb, and a chained absorb works too
+  void* c = mi_heap_malloc(dst, 100);
+  ok = ok && (c != NULL) && mi_heap_contains(dst, c);
+  void* d = mi_heap_malloc(src2, 200);
+  ok = ok && mi_heap_absorb(dst, src2) && mi_heap_contains(dst, d);
+  // individual frees of absorbed blocks still work
+  for (size_t i = 0; i < live; i += 2) { mi_free(b[i]); }
+  // and a single destroy releases everything that is left
+  mi_heap_destroy(dst);
+  return ok;
+}
+
+static mi_heap_t* absorb_xthread_src = NULL;
+static void* absorb_xthread_ps[ABSORB_N];
+static bool absorb_xthread_fun(void) {
+  bool ok = absorb_fill(absorb_xthread_src, absorb_xthread_ps, ABSORB_N, 0xC3);
+  mi_thread_heap_release(absorb_xthread_src);   // this thread no longer allocates in src
+  return ok;
+}
+static bool test_heap_absorb_xthread(void) {
+  mi_heap_t* dst = mi_heap_new();
+  absorb_xthread_src = mi_heap_new();
+  if (dst == NULL || absorb_xthread_src == NULL) return false;
+  bool ok = mi_run_on_thread(&absorb_xthread_fun);
+  ok = ok && mi_heap_absorb(dst, absorb_xthread_src);
+  ok = ok && absorb_check(dst, absorb_xthread_ps, ABSORB_N, 0xC3);
+  mi_heap_destroy(dst);
+  return ok;
 }
