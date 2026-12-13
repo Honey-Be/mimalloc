@@ -400,6 +400,24 @@ void _mi_heap_destroy_abandoned_pages(mi_heap_t* heap, mi_theap_t* reset_theap) 
   #endif
 }
 
+// Move all abandoned pages of a live heap `heap` to `heap_target` (adopting small pages into the calling thread's
+// theap of the target) but leave pages that are still owned by a theap (see `mi_heap_transfer`).
+// The caller guarantees that no other thread owns pages of `heap` or allocates in it.
+void _mi_heap_move_abandoned_pages(mi_heap_t* heap, mi_heap_t* heap_target) {
+  if (mi_is_heap_main(heap) || heap_target == NULL) return;
+  mi_heap_move_info_t info = { heap, heap_target, _mi_heap_theap(heap_target), false, true, true, NULL };
+  do {
+    info.retry = false;
+    mi_forall_arenas(heap, NULL, 0, &mi_heap_move_arena_pages, &info, NULL);
+    mi_page_t* page;
+    while ((page = mi_heap_os_abandoned_page_try_claim(&info)) != NULL) {
+      mi_heap_move_page(&info, page);
+    }
+    if (mi_atomic_load_acquire(&heap->os_page_count) > 0) { info.retry = true; }  // all OS pages were abandoned by the caller
+    if (info.retry) { _mi_prim_thread_yield(); }
+  } while (info.retry);
+}
+
 void _mi_heap_destroy_pages(mi_heap_t* heap_from) {
   if (mi_is_heap_main(heap_from)) return;
   mi_heap_qsbr_collect_delayed(heap_from, SIZE_MAX, true); // Destruction requires external exclusion, so no delayed-page collector can hold the lock or detached pages.

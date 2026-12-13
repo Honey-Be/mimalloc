@@ -820,6 +820,24 @@ void _mi_theap_page_reclaim_reset(mi_theap_t* theap, mi_page_t* page) {
   mi_page_reset(theap, pq, page);
 }
 
+// Abandon all pages of `theap` that hold live blocks (and all non-arena pages) so they can be moved to another heap
+// (see `mi_heap_transfer`). Empty arena pages stay with the theap for reuse.
+void _mi_theap_abandon_live_pages(mi_theap_t* theap) {
+  if (theap == NULL || !mi_theap_is_initialized(theap)) return;
+  for (size_t bin = 0; bin <= MI_BIN_FULL; bin++) {
+    mi_page_queue_t* const pq = &theap->pages[bin];
+    mi_page_t* page = pq->first;
+    while (page != NULL) {
+      mi_page_t* const next = page->next;
+      _mi_page_free_collect(page, false);
+      if (!(mi_page_all_free(page) && page->memid.memkind == MI_MEM_ARENA)) {
+        _mi_page_abandon(page, mi_page_queue_of(page), false);   // (frees the page if it is empty)
+      }
+      page = next;
+    }
+  }
+}
+
 // Reset all pages owned by `theap` (see `mi_heap_reset`).
 void _mi_theap_reset_pages(mi_theap_t* theap) {
   if (theap == NULL || !mi_theap_is_initialized(theap)) return;

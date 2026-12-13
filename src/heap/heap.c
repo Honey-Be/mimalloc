@@ -444,6 +444,17 @@ bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src) {
   return true;
 }
 
+// Only the calling thread may have a theap in `heap`.
+static bool mi_heap_is_used_by_this_thread_only(mi_heap_t* heap, mi_theap_t* theap) {
+  bool others = false;
+  mi_lock(&heap->theaps_lock) {
+    for (mi_theap_t* t = heap->theaps; t != NULL; t = t->hnext) {
+      if (t != theap) { others = true; }
+    }
+  }
+  return !others;
+}
+
 // Free all live blocks of `heap` at once (like `mi_heap_destroy`) but keep the heap itself valid for new
 // allocations. Pages owned by the calling thread are reset in place (they stay owned and warm), and so are
 // small-block abandoned pages (which are reclaimed by the calling thread first); other pages are returned to the arenas. This avoids the global work of `mi_heap_new` + `mi_heap_destroy`
@@ -464,13 +475,7 @@ bool mi_heap_reset(mi_heap_t* heap) {
   if (heap->is_deleted) return false;
   if (!mi_heap_can_delete(heap)) return false;
   mi_theap_t* const theap = _mi_heap_theap_peek(heap);
-  bool others = false;
-  mi_lock(&heap->theaps_lock) {
-    for (mi_theap_t* t = heap->theaps; t != NULL; t = t->hnext) {
-      if (t != theap) { others = true; }
-    }
-  }
-  if (others) {
+  if (!mi_heap_is_used_by_this_thread_only(heap, theap)) {
     _mi_warning_message("cannot reset a heap that is used by other threads (heap %p); see mi_thread_heap_release\n", heap);
     return false;
   }
@@ -480,6 +485,46 @@ bool mi_heap_reset(mi_heap_t* heap) {
   }
   // abandoned pages (e.g. full pages) are reclaimed into our theap and reset as well (or destroyed if we have no theap)
   _mi_heap_destroy_abandoned_pages(heap, (has_theap ? theap : NULL));
+  return true;
+}
+
+// Move all live blocks (pages) of `src` into `dst`, like `mi_heap_absorb`, but keep `src` valid (and empty) so it
+// can be reused for new allocations (for example as a pooled region heap). Small-block pages are adopted by the calling
+// thread's theap of `dst`; empty pages of `src` stay with `src`.
+// Requires that no other thread has a theap in `src` (returns `false` and changes nothing otherwise).
+bool mi_heap_transfer(mi_heap_t* dst, mi_heap_t* src) {
+  if (!mi_heap_handle_is_valid(dst) || !mi_heap_handle_is_valid(src)) return false;
+  if (dst == src) {
+    _mi_warning_message("cannot transfer a heap into itself\n");
+    return false;
+  }
+  if (mi_is_heap_main(src)) {
+    _mi_warning_message("cannot transfer from the main heap\n");
+    return false;
+  }
+  if (dst->subproc != src->subproc) {
+    _mi_warning_message("cannot transfer between heaps of different subprocesses\n");
+    return false;
+  }
+  if (dst->exclusive_arena != src->exclusive_arena && dst->exclusive_arena != NULL) {
+    _mi_warning_message("cannot transfer into a heap with a different exclusive arena\n");
+    return false;
+  }
+  if (mi_heap_qsbr_is_enabled(src) || mi_heap_qsbr_is_enabled(dst)) {
+    _mi_warning_message("cannot transfer QSBR heaps\n");
+    return false;
+  }
+  if (dst->is_deleted || src->is_deleted) return false;
+  if (!mi_heap_can_delete(src)) return false;
+  mi_theap_t* const theap = _mi_heap_theap_peek(src);
+  if (!mi_heap_is_used_by_this_thread_only(src, theap)) {
+    _mi_warning_message("cannot transfer from a heap that is used by other threads (heap %p); see mi_thread_heap_release\n", src);
+    return false;
+  }
+  if (mi_theap_is_initialized(theap)) {
+    _mi_theap_abandon_live_pages(theap);
+  }
+  _mi_heap_move_abandoned_pages(src, dst);
   return true;
 }
 

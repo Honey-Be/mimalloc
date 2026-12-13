@@ -66,6 +66,8 @@ static bool test_heap_absorb(void);
 static bool test_heap_absorb_xthread(void);
 static bool test_heap_reset(void);
 static bool test_heap_reset_xthread(void);
+static bool test_heap_transfer(void);
+static bool test_heap_transfer_xthread(void);
 static bool test_heap_destroy_stale_theap(void);
 static bool test_thread_done_no_reinit(void);
 static bool test_collect_fresh_thread(void);
@@ -513,6 +515,8 @@ int main(void) {
   CHECK_THREADS("heap-absorb-xthread", test_heap_absorb_xthread());
   CHECK("heap-reset", test_heap_reset());
   CHECK_THREADS("heap-reset-xthread", test_heap_reset_xthread());
+  CHECK("heap-transfer", test_heap_transfer());
+  CHECK_THREADS("heap-transfer-xthread", test_heap_transfer_xthread());
 
   CHECK_BODY("heap_aligned1") {
     mi_heap_t* heap = mi_heap_new();
@@ -1699,5 +1703,75 @@ static bool test_heap_reset_xthread(void) {
   ok = ok && mi_heap_reset(reset_xthread_heap);   // the thread terminated: its theap was released and its pages abandoned
   ok = ok && absorb_fill(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE9) && absorb_check(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE9);
   mi_heap_destroy(reset_xthread_heap);
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// mi_heap_transfer: move all live blocks into another heap but keep the source heap for reuse
+// ---------------------------------------------------------------------------
+#define TRANSFER_ROUNDS 40
+static bool test_heap_transfer(void) {
+  static void* kept[TRANSFER_ROUNDS][ABSORB_N];
+  static size_t kept_n[TRANSFER_ROUNDS];
+  bool ok = true;
+  mi_heap_t* dst = mi_heap_new();
+  mi_heap_t* src = mi_heap_new();
+  if (dst == NULL || src == NULL) return false;
+  ok = ok && !mi_heap_transfer(src, src);
+  ok = ok && !mi_heap_transfer(dst, mi_heap_main());
+  ok = ok && mi_heap_transfer(dst, src);            // empty source
+  for (size_t r = 0; r < TRANSFER_ROUNDS && ok; r++) {
+    void** ps = kept[r];
+    ok = ok && absorb_fill(src, ps, ABSORB_N, (uint8_t)(0x20 + r));
+    size_t live = 0;
+    for (size_t i = 0; i < ABSORB_N; i++) {          // free every third block before the transfer
+      if (i % 3 == 0) { mi_free(ps[i]); } else { ps[live++] = ps[i]; }
+    }
+    kept_n[r] = live;
+    ok = ok && mi_heap_transfer(dst, src);
+    ok = ok && absorb_check(dst, ps, live, (uint8_t)(0x20 + r));
+    // the source heap stays usable and its new blocks are not in `dst`
+    void* p = mi_heap_malloc(src, 64);
+    ok = ok && (p != NULL) && mi_heap_contains(src, p) && !mi_heap_contains(dst, p);
+    mi_free(p);
+  }
+  // all transferred blocks are still intact; free half of them individually
+  for (size_t r = 0; r < TRANSFER_ROUNDS && ok; r++) {
+    ok = ok && absorb_check(dst, kept[r], kept_n[r], (uint8_t)(0x20 + r));
+    for (size_t i = 0; i < kept_n[r]; i += 2) { mi_free(kept[r][i]); }
+  }
+  // a reset of the source after a transfer does not touch the transferred blocks
+  ok = ok && mi_heap_reset(src);
+  for (size_t r = 0; r < TRANSFER_ROUNDS && ok; r++) {
+    for (size_t i = 1; i < kept_n[r]; i += 2) {
+      const uint8_t* b = (const uint8_t*)kept[r][i];
+      ok = ok && (b[0] == (uint8_t)(0x20 + r)) && mi_heap_contains(dst, b);
+    }
+  }
+  mi_heap_destroy(src);
+  mi_heap_destroy(dst);
+  return ok;
+}
+
+static mi_heap_t* transfer_xthread_src = NULL;
+static void* transfer_xthread_ps[ABSORB_N];
+static bool transfer_xthread_fun(void) {
+  bool ok = absorb_fill(transfer_xthread_src, transfer_xthread_ps, ABSORB_N, 0xF1);
+  mi_thread_heap_release(transfer_xthread_src);
+  return ok;
+}
+static bool test_heap_transfer_xthread(void) {
+  mi_heap_t* dst = mi_heap_new();
+  transfer_xthread_src = mi_heap_new();
+  if (dst == NULL || transfer_xthread_src == NULL) return false;
+  void* own[ABSORB_N];
+  bool ok = absorb_fill(transfer_xthread_src, own, ABSORB_N, 0xF2);   // this thread also allocates in src
+  ok = ok && mi_run_on_thread(&transfer_xthread_fun);
+  ok = ok && mi_heap_transfer(dst, transfer_xthread_src);
+  ok = ok && absorb_check(dst, transfer_xthread_ps, ABSORB_N, 0xF1) && absorb_check(dst, own, ABSORB_N, 0xF2);
+  void* p = mi_heap_malloc(transfer_xthread_src, 32);
+  ok = ok && (p != NULL) && mi_heap_contains(transfer_xthread_src, p);
+  mi_heap_destroy(transfer_xthread_src);
+  mi_heap_destroy(dst);
   return ok;
 }
