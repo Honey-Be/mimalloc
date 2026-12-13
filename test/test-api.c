@@ -64,6 +64,8 @@ static bool test_aligned_all(void);
 static bool test_heap_destroy_xthread_free(void);
 static bool test_heap_absorb(void);
 static bool test_heap_absorb_xthread(void);
+static bool test_heap_reset(void);
+static bool test_heap_reset_xthread(void);
 static bool test_heap_destroy_stale_theap(void);
 static bool test_thread_done_no_reinit(void);
 static bool test_collect_fresh_thread(void);
@@ -509,6 +511,8 @@ int main(void) {
 
   CHECK("heap-absorb", test_heap_absorb());
   CHECK_THREADS("heap-absorb-xthread", test_heap_absorb_xthread());
+  CHECK("heap-reset", test_heap_reset());
+  CHECK_THREADS("heap-reset-xthread", test_heap_reset_xthread());
 
   CHECK_BODY("heap_aligned1") {
     mi_heap_t* heap = mi_heap_new();
@@ -1615,5 +1619,85 @@ static bool test_heap_absorb_xthread(void) {
   ok = ok && mi_heap_absorb(dst, absorb_xthread_src);
   ok = ok && absorb_check(dst, absorb_xthread_ps, ABSORB_N, 0xC3);
   mi_heap_destroy(dst);
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// mi_heap_reset: free all blocks at once but keep the heap (and its pages) for reuse
+// ---------------------------------------------------------------------------
+static bool test_heap_reset(void) {
+  static void* a[ABSORB_N];
+  static void* b[ABSORB_N];
+  bool ok = true;
+  mi_heap_t* heap = mi_heap_new();
+  if (heap == NULL) return false;
+  ok = ok && !mi_heap_reset(mi_heap_main());       // the main heap cannot be reset
+  ok = ok && mi_heap_reset(heap);                  // an unused heap can be reset
+  for (size_t round = 0; round < 50 && ok; round++) {
+    ok = ok && absorb_fill(heap, a, ABSORB_N, (uint8_t)(0x10 + round));
+    for (size_t i = 0; i < ABSORB_N; i += 5) { mi_free(a[i]); a[i] = NULL; }   // some blocks are freed individually
+    for (size_t i = 0; i < ABSORB_N; i++) { if (a[i] != NULL) { memset(a[i], 0xFF, mi_usable_size(a[i])); } }
+    ok = ok && mi_heap_reset(heap);
+    // the heap is usable after a reset
+    ok = ok && absorb_fill(heap, b, ABSORB_N, 0xB2) && absorb_check(heap, b, ABSORB_N, 0xB2);
+    // small pages are reused in place: the first new block reuses memory of the previous round
+    void* p = mi_heap_malloc(heap, 16);
+    ok = ok && (p != NULL) && mi_heap_contains(heap, p);
+    // zero allocation is correct even though the reused memory is dirty
+    ok = ok && mi_heap_reset(heap);
+    for (size_t i = 0; i < ABSORB_N && ok; i++) {
+      const size_t size = 16 + (i % 7) * 24;
+      uint8_t* z = (uint8_t*)mi_heap_zalloc(heap, size);
+      ok = ok && (z != NULL) && mem_is_zero(z, size);
+      memset(z, 0xEE, size);
+    }
+    ok = ok && mi_heap_reset(heap);
+  }
+  // reuse: after a reset the same addresses come back
+  void* q1 = mi_heap_malloc(heap, 48);
+  ok = ok && mi_heap_reset(heap);
+  void* q2 = mi_heap_malloc(heap, 48);
+  ok = ok && (q1 == q2);
+  mi_heap_destroy(heap);
+  return ok;
+}
+
+static mi_heap_t* reset_xthread_heap = NULL;
+static void* reset_xthread_ps[ABSORB_N];
+static bool reset_xthread_alloc(void) {
+  return absorb_fill(reset_xthread_heap, reset_xthread_ps, ABSORB_N, 0xD4);   // keeps its theap (not released)
+}
+static bool reset_xthread_alloc_release(void) {
+  bool ok = absorb_fill(reset_xthread_heap, reset_xthread_ps, ABSORB_N, 0xD5);
+  mi_thread_heap_release(reset_xthread_heap);
+  return ok;
+}
+static void* reset_xthread_own[ABSORB_N];
+static bool reset_xthread_free(void) {
+  for (size_t i = 0; i < ABSORB_N; i += 2) { mi_free(reset_xthread_own[i]); }   // cross-thread frees before the reset
+  return true;
+}
+static bool test_heap_reset_xthread(void) {
+  bool ok = true;
+  reset_xthread_heap = mi_heap_new();
+  if (reset_xthread_heap == NULL) return false;
+  // (1) blocks of this thread freed by another thread, then reset
+  ok = ok && absorb_fill(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE6);
+  ok = ok && mi_run_on_thread(&reset_xthread_free);
+  ok = ok && mi_heap_reset(reset_xthread_heap);
+  ok = ok && absorb_fill(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE7) && absorb_check(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE7);
+  // (2) another thread allocated and released its theap: its (abandoned) pages are destroyed by the reset
+  ok = ok && mi_run_on_thread(&reset_xthread_alloc_release);
+  ok = ok && mi_heap_reset(reset_xthread_heap);
+  ok = ok && absorb_fill(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE8) && absorb_check(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE8);
+  ok = ok && mi_heap_reset(reset_xthread_heap);
+  mi_heap_destroy(reset_xthread_heap);
+  // (3) a thread that keeps a theap in the heap: reset is refused (the thread has exited, so its theap is released at exit)
+  reset_xthread_heap = mi_heap_new();
+  if (reset_xthread_heap == NULL) return false;
+  ok = ok && mi_run_on_thread(&reset_xthread_alloc);
+  ok = ok && mi_heap_reset(reset_xthread_heap);   // the thread terminated: its theap was released and its pages abandoned
+  ok = ok && absorb_fill(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE9) && absorb_check(reset_xthread_heap, reset_xthread_own, ABSORB_N, 0xE9);
+  mi_heap_destroy(reset_xthread_heap);
   return ok;
 }

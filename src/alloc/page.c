@@ -14,6 +14,7 @@ terms of the MIT license. A copy of the license can be found in the file
 #include "mimalloc/arena/arena-page.h"
 #include "mimalloc/alloc/page.h"
 #include "mimalloc/profile/sample-profile.h"
+#include "mimalloc/profile/sample-guarded.h"  // _mi_page_unguard_all
 #include "page-queue.h"
 #include "page.h"
 
@@ -740,6 +741,82 @@ bool _mi_page_free(mi_page_t* page, mi_page_queue_t* pq) {
     _mi_page_qsbr_clear(page);
     mi_page_free_direct(page, pq);
     return true;
+  }
+}
+
+/* -----------------------------------------------------------
+  Reset: free every block of the pages owned by a theap at once (as `mi_heap_destroy` does)
+  but keep the theap and, where possible, the pages themselves. This lets a runtime reuse a
+  heap (for example a per-worker pool of process heaps) without the global cost of creating
+  and destroying heaps, and it keeps the page memory warm in the cache.
+----------------------------------------------------------- */
+
+// Can the page be reset in place (instead of being returned to the arena)?
+static bool mi_page_can_reset_in_place(const mi_page_t* page, const mi_page_queue_t* pq) {
+  return (page->memid.memkind == MI_MEM_ARENA &&
+          !mi_page_is_singleton(page) &&
+          !mi_page_is_memtag(page) &&
+          !mi_page_queue_is_huge(pq) &&
+          mi_page_block_size(page) <= MI_MAX_RECLAIM_OBJ_SIZE);
+}
+
+static void mi_page_reset(mi_theap_t* theap, mi_page_queue_t* pq, mi_page_t* page) {
+  mi_assert_internal(mi_page_theap(page) == theap);
+  mi_assert_internal(mi_page_is_owned(page));
+  _mi_page_free_collect(page, true);           // collect the thread-free list (so the atomic list is empty)
+  _mi_page_unguard_all(page);                  // remove guard pages of sampled blocks (needs the interior pointer flag)
+  mi_page_set_has_interior_pointers(page, false);
+  _mi_page_qsbr_clear(page);
+  if (!mi_page_can_reset_in_place(page, pq)) {
+    // return the page to the arena (as `mi_heap_destroy` does)
+    mi_page_used_reset(page);
+    mi_page_queue_remove(pq, page);
+    mi_page_set_theap(page, NULL);
+    _mi_arenas_page_free_direct(page, theap);
+    return;
+  }
+  // reset in place: forget all blocks and rebuild the free list lazily (as for a fresh page)
+  const size_t bsize = mi_page_block_size(page);
+  mi_theap_stat_decrease(theap, page_committed, (size_t)page->capacity * bsize);  // `_mi_page_extend_free` counts it again
+  page->free = NULL;
+  page->local_free = NULL;
+  page->capacity = 0;
+  #if MI_FREE_IS_CHECKED
+  mi_atomic_store_relaxed(&page->capacity_size, (size_t)0);
+  #endif
+  mi_page_used_reset(page);
+  page->retire_expire = 0;
+  page->free_is_zero = false;
+  page->memid.initially_zero = false;            // the memory is used now
+  #if (MI_PADDING || MI_ENCODE_FREELIST)
+  page->keys[0] = _mi_theap_random_next(theap);  // fresh keys so stale pointers into the old free list do not decode
+  page->keys[1] = _mi_theap_random_next(theap);
+  #endif
+  if (mi_page_is_in_full(page)) {
+    // move back from the full queue to its size class queue
+    mi_page_queue_t* const pqfull = &theap->pages[MI_BIN_FULL];
+    mi_page_set_in_full(page, false);            // to get the right queue
+    mi_page_queue_t* const pqto = mi_theap_page_queue_of(theap, page);
+    mi_page_set_in_full(page, true);
+    mi_page_queue_enqueue_from_full(pqto, pqfull, page);
+  }
+  if (!_mi_page_extend_free(theap, page)) {
+    // cannot happen as the memory was committed before, but be safe: the page stays empty (and is extended later)
+  }
+  mi_assert_expensive(_mi_page_is_valid(page));
+}
+
+// Reset all pages owned by `theap` (see `mi_heap_reset`).
+void _mi_theap_reset_pages(mi_theap_t* theap) {
+  if (theap == NULL || !mi_theap_is_initialized(theap)) return;
+  for (size_t bin = 0; bin <= MI_BIN_FULL; bin++) {
+    mi_page_queue_t* const pq = &theap->pages[bin];
+    mi_page_t* page = pq->first;
+    while (page != NULL) {
+      mi_page_t* const next = page->next;  // save as the page may move to another queue or be freed
+      mi_page_reset(theap, pq, page);
+      page = next;
+    }
   }
 }
 

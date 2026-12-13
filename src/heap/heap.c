@@ -444,6 +444,43 @@ bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src) {
   return true;
 }
 
+// Free all live blocks of `heap` at once (like `mi_heap_destroy`) but keep the heap itself valid for new
+// allocations. Pages owned by the calling thread are reset in place (they stay owned and warm), other
+// (abandoned) pages are returned to the arenas. This avoids the global work of `mi_heap_new` + `mi_heap_destroy`
+// (heap registration, thread-local slot, theap creation, page acquisition), so a runtime can keep a pool of heaps
+// per worker thread and reuse them for short-lived processes.
+// Requires that no other thread allocates in the heap (only the calling thread may have a theap in it), and as
+// with destroy, all blocks become invalid. Returns `false` (and changes nothing) if these conditions do not hold.
+bool mi_heap_reset(mi_heap_t* heap) {
+  if (!mi_heap_handle_is_valid(heap)) return false;
+  if (mi_is_heap_main(heap)) {
+    _mi_warning_message("cannot reset the main heap\n");
+    return false;
+  }
+  if (mi_heap_qsbr_is_enabled(heap)) {
+    _mi_warning_message("cannot reset a QSBR heap\n");
+    return false;
+  }
+  if (heap->is_deleted) return false;
+  if (!mi_heap_can_delete(heap)) return false;
+  mi_theap_t* const theap = _mi_heap_theap_peek(heap);
+  bool others = false;
+  mi_lock(&heap->theaps_lock) {
+    for (mi_theap_t* t = heap->theaps; t != NULL; t = t->hnext) {
+      if (t != theap) { others = true; }
+    }
+  }
+  if (others) {
+    _mi_warning_message("cannot reset a heap that is used by other threads (heap %p); see mi_thread_heap_release\n", heap);
+    return false;
+  }
+  if (mi_theap_is_initialized(theap)) {
+    _mi_theap_reset_pages(theap);
+  }
+  _mi_heap_destroy_abandoned_pages(heap);
+  return true;
+}
+
 void _mi_heap_force_destroy(mi_heap_t* heap, bool acquire_heaps_lock) {
   if (heap==NULL) return;
   mi_heap_free_theaps(heap);
