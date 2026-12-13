@@ -70,6 +70,7 @@ static bool test_heap_transfer(void);
 static bool test_heap_transfer_xthread(void);
 static bool test_free_batch(void);
 static bool test_free_batch_abandoned(void);
+static bool test_heap_sort_free_lists(void);
 static bool test_heap_destroy_stale_theap(void);
 static bool test_thread_done_no_reinit(void);
 static bool test_collect_fresh_thread(void);
@@ -521,6 +522,7 @@ int main(void) {
   CHECK_THREADS("heap-transfer-xthread", test_heap_transfer_xthread());
   CHECK_THREADS("free-batch", test_free_batch());
   CHECK_THREADS("free-batch-abandoned", test_free_batch_abandoned());
+  CHECK("heap-sort-free-lists", test_heap_sort_free_lists());
 
   CHECK_BODY("heap_aligned1") {
     mi_heap_t* heap = mi_heap_new();
@@ -1842,5 +1844,42 @@ static bool test_free_batch_abandoned(void) {
   ok = ok && mi_run_on_thread(&batch_free_main_fun);
   ok = ok && (batch_live_blocks(batch_heap) == 0);
   mi_heap_delete(batch_heap);
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// mi_heap_sort_free_lists: after scattered frees, allocations come out in address order again
+// ---------------------------------------------------------------------------
+#define SORT_N 3000
+static bool test_heap_sort_free_lists(void) {
+  static void* ps[SORT_N];
+  mi_heap_t* heap = mi_heap_new();
+  if (heap == NULL) return false;
+  for (size_t i = 0; i < SORT_N; i++) { ps[i] = mi_heap_malloc(heap, 24); if (ps[i]==NULL) return false; }
+  // free a scattered subset in a scrambled order
+  size_t freed = 0;
+  for (size_t k = 0; k < SORT_N; k++) {
+    const size_t i = (k * 1237) % SORT_N;
+    if (i % 3 != 0) { mi_free(ps[i]); ps[i] = NULL; freed++; }
+  }
+  mi_heap_sort_free_lists(heap);
+  // re-allocate the freed count: within each page the addresses must increase
+  bool ok = true;
+  uintptr_t prev = 0; const void* prev_page = NULL;
+  size_t increasing = 0;
+  for (size_t k = 0; k < freed; k++) {
+    void* p = mi_heap_malloc(heap, 24);
+    ok = ok && (p != NULL);
+    const void* page = (const void*)((uintptr_t)p & ~(uintptr_t)(64*1024 - 1));
+    if (page == prev_page && (uintptr_t)p > prev) { increasing++; }
+    prev = (uintptr_t)p; prev_page = page;
+    memset(p, 0x5A, 24);
+  }
+  // nearly all consecutive allocations (except at page switches) are increasing
+  const long guarded_rate = mi_option_get(mi_option_guarded_sample_rate);
+  const bool dense_guarded = (guarded_rate > 0 && guarded_rate < 1024);   // sampled blocks come from other pages
+  ok = ok && (dense_guarded || increasing * 10 >= freed * 9);           // (unsorted gives about 50%)
+  if (!ok) { fprintf(stderr, "sort: increasing %zu of %zu\n", increasing, freed); }
+  mi_heap_destroy(heap);
   return ok;
 }

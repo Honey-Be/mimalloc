@@ -264,6 +264,7 @@ mi_decl_export void mi_heap_destroy(mi_heap_t* heap);           // free all live
 mi_decl_export bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src); // move all live blocks of `src` into `dst` (adopted by the calling thread) and delete `src` (region hand-over)
 mi_decl_export bool mi_heap_reset(mi_heap_t* heap);              // free all live blocks (as destroy) but keep the heap (and its pages) for reuse
 mi_decl_export bool mi_heap_transfer(mi_heap_t* dst, mi_heap_t* src); // move all live blocks of `src` into `dst` (like absorb) but keep `src` (empty) for reuse
+mi_decl_export void mi_heap_sort_free_lists(mi_heap_t* heap);    // address-order the free lists of the pages this thread owns in `heap` (locality)
 mi_decl_export void mi_thread_free_batch(bool enable) mi_attr_noexcept;  // batch this thread's cross-thread frees per page (disabling flushes)
 mi_decl_export void mi_thread_free_flush(void) mi_attr_noexcept;         // push this thread's batched cross-thread frees
 mi_decl_export void mi_thread_heap_release(mi_heap_t* heap) mi_attr_noexcept;  // the calling thread promises to no longer allocate in the heap (but blocks can still be freed)

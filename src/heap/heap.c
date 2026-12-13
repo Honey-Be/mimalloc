@@ -488,6 +488,15 @@ bool mi_heap_reset(mi_heap_t* heap) {
   return true;
 }
 
+// Rebuild the free lists of the pages that the calling thread owns in `heap` in address order, so that following
+// allocations are laid out sequentially again (as on fresh pages). Useful after many scattered frees, for example
+// when a long-running process goes idle. O(total capacity of the pages).
+void mi_heap_sort_free_lists(mi_heap_t* heap) {
+  if (!mi_heap_handle_is_valid(heap)) return;
+  mi_theap_t* const theap = _mi_heap_theap_peek(heap);
+  if (mi_theap_is_initialized(theap)) { _mi_theap_sort_free_lists(theap); }
+}
+
 // Move all live blocks (pages) of `src` into `dst`, like `mi_heap_absorb`, but keep `src` valid (and empty) so it
 // can be reused for new allocations (for example as a pooled region heap). Small-block pages are adopted by the calling
 // thread's theap of `dst`; empty pages of `src` stay with `src`.

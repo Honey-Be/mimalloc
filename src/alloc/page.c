@@ -880,6 +880,59 @@ void _mi_theap_transfer_pages(mi_theap_t* theap, mi_theap_t* theap_target) {
   }
 }
 
+// fip-beam: rebuild the free list of an owned page in address order (locality: later allocations from this page
+// are laid out in ascending addresses again, like on a fresh page). O(capacity) using a bitmap on the stack.
+static void mi_page_sort_free(mi_page_t* page) {
+  if (mi_page_is_memtag(page)) return;
+  _mi_page_free_collect(page, true);                    // merge local_free (and thread_free) into free
+  mi_block_t* block = page->free;
+  if (block == NULL || mi_block_next(page, block) == NULL) return;
+  const size_t capacity = page->capacity;
+  mi_assert_internal(capacity <= UINT16_MAX);
+  uint64_t bits[(UINT16_MAX + 64) / 64];
+  const size_t nwords = (capacity + 63) / 64;
+  memset(bits, 0, nwords * sizeof(uint64_t));
+  uint8_t* const start = mi_page_start(page);
+  const size_t bsize = mi_page_block_size(page);
+  size_t count = 0;
+  for (; block != NULL; block = mi_block_next(page, block)) {
+    const size_t idx = (size_t)((uint8_t*)block - start) / bsize;
+    if mi_unlikely(idx >= capacity || (bits[idx/64] & ((uint64_t)1 << (idx%64))) != 0) return;   // corrupted: leave as is
+    bits[idx/64] |= ((uint64_t)1 << (idx%64));
+    count++;
+  }
+  mi_block_t* head = NULL;
+  mi_block_t* prev = NULL;
+  for (size_t w = 0; w < nwords; w++) {
+    uint64_t x = bits[w];
+    while (x != 0) {
+      #if MI_SIZE_BITS >= 64
+      const size_t idx = w*64 + (size_t)mi_ctz((size_t)x);
+      #else
+      const size_t idx = w*64 + ((uint32_t)x != 0 ? (size_t)mi_ctz((size_t)(uint32_t)x) : 32 + (size_t)mi_ctz((size_t)(x >> 32)));
+      #endif
+      x &= (x - 1);
+      mi_block_t* const b = (mi_block_t*)(start + idx*bsize);
+      if (prev == NULL) { head = b; } else { mi_block_set_next(page, prev, b); }
+      prev = b;
+    }
+  }
+  if (prev != NULL) { mi_block_set_next(page, prev, NULL); }
+  page->free = head;
+  MI_UNUSED(count);
+  mi_assert_expensive(_mi_page_is_valid(page));
+}
+
+// Sort the free lists of all pages owned by `theap` (see `mi_heap_sort_free_lists`).
+void _mi_theap_sort_free_lists(mi_theap_t* theap) {
+  if (theap == NULL || !mi_theap_is_initialized(theap)) return;
+  for (size_t bin = 0; bin < MI_BIN_FULL; bin++) {   // full pages have no free blocks
+    for (mi_page_t* page = theap->pages[bin].first; page != NULL; page = page->next) {
+      mi_page_sort_free(page);
+    }
+  }
+}
+
 // Reset all pages owned by `theap` (see `mi_heap_reset`).
 void _mi_theap_reset_pages(mi_theap_t* theap) {
   if (theap == NULL || !mi_theap_is_initialized(theap)) return;
