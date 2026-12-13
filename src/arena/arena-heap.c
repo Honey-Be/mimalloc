@@ -190,6 +190,7 @@ typedef struct mi_heap_move_info_s {
   mi_heap_t*  heap_target;   // NULL to destroy the pages
   mi_theap_t* theap_target;
   bool        retry;         // set if a page could not be claimed (as it is owned by a concurrent free)
+  bool        adopt;         // adopt moved pages into `theap_target` (owned by the calling thread) instead of abandoning them
 } mi_heap_move_info_t;
 
 // Free, destroy, or move an owned abandoned page to the target heap
@@ -262,8 +263,18 @@ static void mi_heap_move_page(const mi_heap_move_info_t* info, mi_page_t* page) 
     mi_theap_stat_increase(theap_target, page_bins[sbin], 1);
     mi_theap_stat_increase(theap_target, pages, 1);
 
-    // and abandon in the new heap
-    _mi_arenas_page_abandon(page, theap_target);
+    // and adopt or abandon in the new heap
+    if (info->adopt && heap_target == info->heap_target && theap_target != NULL && mi_theap_is_initialized(theap_target) &&
+        arena != NULL && page->block_size <= MI_MAX_RECLAIM_OBJ_SIZE &&
+        _mi_arena_memid_is_suitable(page->memid, heap_target->exclusive_arena))
+    {
+      // adopt: the calling thread owns the page from now on, so later frees from this thread take the
+      // fast local path (instead of the atomic abandoned path, which costs ~10x per free)
+      _mi_theap_page_reclaim(theap_target, page);
+    }
+    else {
+      _mi_arenas_page_abandon(page, theap_target);
+    }
   }
 }
 
@@ -319,12 +330,12 @@ static bool mi_heap_has_pages(mi_heap_t* heap) {
 }
 #endif
 
-static void mi_heap_move_pages(mi_heap_t* heap, mi_heap_t* heap_target) {
+static void mi_heap_move_pages(mi_heap_t* heap, mi_heap_t* heap_target, bool adopt) {
   mi_assert_internal(heap->is_deleted && heap->theaps == NULL);
   #if MI_QSBR
   mi_assert_internal(mi_atomic_load_ptr_relaxed(mi_page_t, &heap->qsbr_delayed) == NULL);  // delayed pages are owned and cannot be claimed
   #endif
-  mi_heap_move_info_t info = { heap, heap_target, (heap_target != NULL ? _mi_heap_theap(heap_target) : NULL), false };
+  mi_heap_move_info_t info = { heap, heap_target, (heap_target != NULL ? _mi_heap_theap(heap_target) : NULL), false, adopt && heap_target != NULL };
   do {
     info.retry = false;
     mi_forall_arenas(heap, NULL, 0, &mi_heap_move_arena_pages, &info, NULL);
@@ -344,15 +355,19 @@ static void mi_heap_move_pages(mi_heap_t* heap, mi_heap_t* heap_target) {
 }
 
 void _mi_heap_move_pages(mi_heap_t* heap_from, mi_heap_t* heap_to) {
+  _mi_heap_move_pages_ex(heap_from, heap_to, false);
+}
+
+void _mi_heap_move_pages_ex(mi_heap_t* heap_from, mi_heap_t* heap_to, bool adopt) {
   if (mi_is_heap_main(heap_from)) return;
   if (heap_to==NULL) { heap_to = heap_from->subproc->heap_main; }
-  mi_heap_move_pages(heap_from, heap_to);
+  mi_heap_move_pages(heap_from, heap_to, adopt);
 }
 
 void _mi_heap_destroy_pages(mi_heap_t* heap_from) {
   if (mi_is_heap_main(heap_from)) return;
   mi_heap_qsbr_collect_delayed(heap_from, SIZE_MAX, true); // Destruction requires external exclusion, so no delayed-page collector can hold the lock or detached pages.
-  mi_heap_move_pages(heap_from, NULL);
+  mi_heap_move_pages(heap_from, NULL, false);
 }
 
 

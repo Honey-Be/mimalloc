@@ -405,6 +405,8 @@ void mi_heap_delete(mi_heap_t* heap) {
 // region-style hand-over: a runtime can build a value in a fresh heap and give the whole region
 // to its new owner in O(pages) instead of re-allocating or tracking it per block. Afterwards a
 // later `mi_heap_destroy(dst)` also frees the absorbed blocks.
+// Small-block pages are adopted by the calling thread's theap of `dst`, so later frees from this
+// thread are local (fast) frees; call it from the thread that owns `dst` for best performance.
 // Returns `false` (and leaves both heaps untouched) if the heaps cannot be combined.
 bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src) {
   if (!mi_heap_handle_is_valid(dst) || !mi_heap_handle_is_valid(src)) return false;
@@ -437,7 +439,7 @@ bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src) {
   mi_heap_check_released(src);
   #endif
   mi_heap_free_theaps(src);
-  _mi_heap_move_pages(src, dst);
+  _mi_heap_move_pages_ex(src, dst, true /* adopt small pages into the calling thread's theap of `dst` */);
   mi_heap_free(src, true /* acquire subproc->heaps_lock */);
   return true;
 }

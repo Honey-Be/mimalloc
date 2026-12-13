@@ -261,7 +261,7 @@ mi_decl_nodiscard mi_decl_export mi_heap_t* mi_heap_new(void);
 
 mi_decl_export void mi_heap_delete(mi_heap_t* heap);            // move live blocks to the main heap
 mi_decl_export void mi_heap_destroy(mi_heap_t* heap);           // free all live blocks
-mi_decl_export bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src); // move all live blocks of `src` into `dst` and delete `src` (region hand-over)
+mi_decl_export bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src); // move all live blocks of `src` into `dst` (adopted by the calling thread) and delete `src` (region hand-over)
 mi_decl_export void mi_thread_heap_release(mi_heap_t* heap) mi_attr_noexcept;  // the calling thread promises to no longer allocate in the heap (but blocks can still be freed)
 
 mi_decl_export void mi_heap_set_numa_affinity(mi_heap_t* heap, int numa_node);
