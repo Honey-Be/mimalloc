@@ -522,9 +522,14 @@ bool mi_heap_transfer(mi_heap_t* dst, mi_heap_t* src) {
     return false;
   }
   if (mi_theap_is_initialized(theap)) {
-    _mi_theap_abandon_live_pages(theap);
+    if (mi_option_is_enabled(mi_option_heap_transfer_direct)) {
+      _mi_theap_transfer_pages(theap, _mi_heap_theap(dst));     // fast path: move owned pages between our theaps
+    }
+    else {
+      _mi_theap_abandon_live_pages(theap);
+    }
   }
-  _mi_heap_move_abandoned_pages(src, dst);
+  _mi_heap_move_abandoned_pages(src, dst);                      // pages abandoned earlier (or by other threads)
   return true;
 }
 

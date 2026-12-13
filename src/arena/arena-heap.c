@@ -400,6 +400,36 @@ void _mi_heap_destroy_abandoned_pages(mi_heap_t* heap, mi_theap_t* reset_theap) 
   #endif
 }
 
+// Re-home an owned arena page to `heap_target` (bitmap registration, stats, page->heap) without abandoning it.
+// The caller moves the page between theap queues (see `_mi_theap_transfer_pages`). Returns `false` (and changes nothing)
+// if the page cannot be moved this way.
+bool _mi_heap_page_rehome(mi_page_t* page, mi_heap_t* heap_target, mi_theap_t* theap_target) {
+  mi_assert_internal(mi_page_is_owned(page) && !mi_page_is_abandoned(page));
+  if (page->memid.memkind != MI_MEM_ARENA) return false;
+  mi_heap_t* const heap = mi_page_heap(page);
+  if (heap == heap_target) return true;
+  if (!_mi_arena_memid_is_suitable(page->memid, heap_target->exclusive_arena)) return false;
+  size_t slice_index; size_t slice_count;
+  mi_arena_pages_t* arena_pages = NULL;
+  mi_arena_t* const arena = _mi_page_arena_pages(page, &slice_index, &slice_count, &arena_pages);
+  mi_arena_pages_t* const arena_pages_target = _mi_heap_ensure_arena_pages(heap_target, arena);
+  if (arena_pages_target == NULL) return false;
+  mi_assert_internal(mi_bitmap_is_set(arena_pages->pages, slice_index));
+  mi_bitmap_clear(arena_pages->pages, slice_index);
+  mi_assert_internal(mi_bitmap_is_clear(arena_pages_target->pages, slice_index));
+  mi_bitmap_set(arena_pages_target->pages, slice_index);
+  const size_t sbin = _mi_page_stats_bin(page);
+  mi_heap_stat_decrease(heap, page_bins[sbin], 1);
+  mi_heap_stat_decrease(heap, pages, 1);
+  page->heap = heap_target;
+  #if MI_DEBUG>0
+  mi_atomic_store_relaxed(&page->debug_fill_preserve, mi_atomic_load_relaxed(&heap_target->debug_fill_preserve));
+  #endif
+  mi_theap_stat_increase(theap_target, page_bins[sbin], 1);
+  mi_theap_stat_increase(theap_target, pages, 1);
+  return true;
+}
+
 // Move all abandoned pages of a live heap `heap` to `heap_target` (adopting small pages into the calling thread's
 // theap of the target) but leave pages that are still owned by a theap (see `mi_heap_transfer`).
 // The caller guarantees that no other thread owns pages of `heap` or allocates in it.

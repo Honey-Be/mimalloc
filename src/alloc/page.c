@@ -838,6 +838,48 @@ void _mi_theap_abandon_live_pages(mi_theap_t* theap) {
   }
 }
 
+// Fast path of `mi_heap_transfer`: move the pages with live blocks that `theap` owns directly into the queues of
+// `theap_target` (a theap of another heap in the same thread) without abandoning and reclaiming them.
+// Pages that cannot be moved this way (OS pages, large blocks, other arenas) are abandoned instead and
+// moved by the caller with the abandoned pages. Empty arena pages stay with `theap` for reuse.
+void _mi_theap_transfer_pages(mi_theap_t* theap, mi_theap_t* theap_target) {
+  if (theap == NULL || !mi_theap_is_initialized(theap)) return;
+  mi_assert_internal(theap_target != NULL && mi_theap_is_initialized(theap_target));
+  mi_assert_internal(theap->tld == theap_target->tld);
+  mi_heap_t* const heap_target = mi_theap_heap(theap_target);
+  for (size_t bin = 0; bin <= MI_BIN_FULL; bin++) {
+    mi_page_queue_t* const pq = &theap->pages[bin];
+    mi_page_t* page = pq->first;
+    while (page != NULL) {
+      mi_page_t* const next = page->next;
+      _mi_page_free_collect(page, false);
+      const bool is_arena = (page->memid.memkind == MI_MEM_ARENA);
+      if (mi_page_all_free(page) && is_arena) {
+        // keep empty pages in the source heap
+      }
+      else if (is_arena && !mi_page_is_singleton(page) && !mi_page_queue_is_huge(pq) &&
+               mi_page_block_size(page) <= MI_MAX_RECLAIM_OBJ_SIZE)
+      {
+        mi_page_queue_remove(pq, page);
+        if (_mi_heap_page_rehome(page, heap_target, theap_target)) {
+          mi_page_set_theap(page, theap_target);
+          mi_page_queue_t* const pqt = mi_theap_page_queue_of(theap_target, page);
+          mi_page_queue_push_at_end(theap_target, pqt, page);
+        }
+        else {
+          // put it back and take the slow path
+          mi_page_queue_push_at_end(theap, mi_theap_page_queue_of(theap, page), page);
+          _mi_page_abandon(page, mi_page_queue_of(page), false);
+        }
+      }
+      else {
+        _mi_page_abandon(page, mi_page_queue_of(page), false);   // (frees the page if it is empty)
+      }
+      page = next;
+    }
+  }
+}
+
 // Reset all pages owned by `theap` (see `mi_heap_reset`).
 void _mi_theap_reset_pages(mi_theap_t* theap) {
   if (theap == NULL || !mi_theap_is_initialized(theap)) return;
