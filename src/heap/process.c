@@ -10,6 +10,7 @@ terms of the MIT license. A copy of the license can be found in the file
 #include "mimalloc/track.h"
 #include "mimalloc/prim/os.h"
 #include "mimalloc/prim/prim-tls.h"
+#include "mimalloc/alloc/free.h"       // _mi_free_batch_flush
 #include "mimalloc/util/random.h"
 #include "mimalloc/util/stats.h"
 #include "mimalloc/util/memid.h"
@@ -700,6 +701,7 @@ static bool mi_thread_can_call_done(void) {
 }
 
 void mi_thread_done(void) mi_attr_noexcept {
+  _mi_free_batch_flush();   // fip-beam: push batched cross-thread frees first
   if (!mi_thread_can_call_done()) return;
   _mi_thread_done(mi_ptr_signed_null(mi_theap_t));
 }
@@ -718,6 +720,9 @@ static void mi_theap_default_reset(mi_theap_t* theap_main) {
 // Moreover, on Windows `FlsFree` at process exit invokes the FLS callback on the exiting thread for the theaps of _other_ threads.
 void _mi_thread_done(mi_ptr_signed(mi_theap_t) signed_theap_main)
 {
+  #if !defined(_WIN32) && !defined(__APPLE__)
+  _mi_free_batch_flush();   // fip-beam: push batched cross-thread frees (thread locals are still valid in pthread destructors here)
+  #endif
   // null is passed by `mi_thread_done` and some platform callbacks, in which case we use the main theap of this thread
   mi_theap_t* theap_main;
   if (mi_ptr_signed_is_null(signed_theap_main)) {

@@ -125,6 +125,46 @@ static inline void mi_free_block_local(mi_page_t* page, mi_block_t* block, bool 
 // Forward declaration for multi-threaded collect
 static mi_decl_func_align void mi_decl_noinline mi_free_try_collect_mt(mi_page_t* page, mi_block_t* mt_free, bool allow_reclaim) mi_attr_noexcept;
 
+// fip-beam: per-thread batching of cross-thread frees (opt-in, see `mi_thread_free_batch`).
+// Consecutive frees of blocks owned by another thread that land in the same page are chained locally and
+// pushed onto the page's thread-free list with a single CAS when the page changes, the batch is full, or on
+// an explicit flush. A batched block counts as still in use by its owner until the flush, so the owner must not
+// destroy or reset the heap of such a page before the batching thread has flushed.
+#ifndef MI_FREE_BATCH_MAX
+#define MI_FREE_BATCH_MAX  (256)
+#endif
+typedef struct mi_free_batch_s {
+  mi_page_t*  page;
+  mi_block_t* head;
+  mi_block_t* tail;
+  size_t      count;
+  bool        allow_reclaim;
+  bool        enabled;
+} mi_free_batch_t;
+static mi_decl_thread mi_free_batch_t mi_free_batch;
+
+static inline void mi_free_push_mt(mi_page_t* page, mi_block_t* head, mi_block_t* tail, bool allow_reclaim) mi_attr_noexcept;
+
+void _mi_free_batch_flush(void) mi_attr_noexcept {
+  mi_free_batch_t* const b = &mi_free_batch;
+  mi_page_t* const page = b->page;
+  if (page == NULL) return;
+  mi_block_t* const head = b->head;
+  mi_block_t* const tail = b->tail;
+  const bool allow_reclaim = b->allow_reclaim;
+  b->page = NULL; b->head = NULL; b->tail = NULL; b->count = 0;
+  mi_free_push_mt(page, head, tail, allow_reclaim);
+}
+
+void mi_thread_free_flush(void) mi_attr_noexcept {
+  _mi_free_batch_flush();
+}
+
+void mi_thread_free_batch(bool enable) mi_attr_noexcept {
+  if (!enable) { _mi_free_batch_flush(); }
+  mi_free_batch.enabled = enable;
+}
+
 // Free a block multi-threaded
 #if defined(_MSC_VER)
 static mi_decl_noinline  /* ensures mi_free has no stack frame */
@@ -146,14 +186,38 @@ void mi_free_block_mt(mi_page_t* page, mi_block_t* block, bool was_guarded, bool
   }
   #endif
 
+  // batch it locally?
+  mi_free_batch_t* const b = &mi_free_batch;
+  if mi_unlikely(b->enabled && !memtag) {
+    if (b->page != page || b->count >= MI_FREE_BATCH_MAX || b->allow_reclaim != allow_reclaim) {
+      _mi_free_batch_flush();
+      b->page = page;
+      b->allow_reclaim = allow_reclaim;
+      b->tail = block;
+      mi_block_set_next(page, block, NULL);
+    }
+    else {
+      mi_block_set_next(page, block, b->head);
+    }
+    b->head = block;
+    b->count++;
+    return;
+  }
+
   // push atomically on the page thread free list
+  mi_free_push_mt(page, block, block, allow_reclaim);
+}
+
+// Push a chain of blocks `head .. tail` (linked with the page encoding) on the thread free list of `page`.
+static inline void mi_free_push_mt(mi_page_t* page, mi_block_t* head, mi_block_t* tail, bool allow_reclaim) mi_attr_noexcept
+{
   // mi_theap_t* theap = _mi_page_associated_theap_peek(page);
   mi_thread_free_t tf_new;
   mi_thread_free_t tf_old = mi_atomic_load_relaxed(&page->xthread_free);
   const mi_page_codec_t codec = mi_page_codec(page);  // load before the loop as the CAS prevents hoisting the loads
   do {
-    mi_block_set_next_ex(&codec, block, mi_tf_block(tf_old));
-    tf_new = mi_tf_create(block, true);
+    mi_block_set_next_ex(&codec, tail, mi_tf_block(tf_old));
+    tf_new = mi_tf_create(head, true);
   } while(!mi_atomic_cas_weak_acq_rel(&page->xthread_free, &tf_old, tf_new));
 
   // and atomically try to collect the page if it was abandoned
@@ -162,7 +226,7 @@ void mi_free_block_mt(mi_page_t* page, mi_block_t* block, bool was_guarded, bool
   if (is_newly_owned) {
     mi_assert_internal(mi_page_is_abandoned(page));
     // mi_assert_internal(!mi_page_is_abandoned_mapped(page));
-    mi_free_try_collect_mt(page, block, allow_reclaim);
+    mi_free_try_collect_mt(page, head, allow_reclaim);
   }
 }
 

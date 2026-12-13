@@ -68,6 +68,8 @@ static bool test_heap_reset(void);
 static bool test_heap_reset_xthread(void);
 static bool test_heap_transfer(void);
 static bool test_heap_transfer_xthread(void);
+static bool test_free_batch(void);
+static bool test_free_batch_abandoned(void);
 static bool test_heap_destroy_stale_theap(void);
 static bool test_thread_done_no_reinit(void);
 static bool test_collect_fresh_thread(void);
@@ -517,6 +519,8 @@ int main(void) {
   CHECK_THREADS("heap-reset-xthread", test_heap_reset_xthread());
   CHECK("heap-transfer", test_heap_transfer());
   CHECK_THREADS("heap-transfer-xthread", test_heap_transfer_xthread());
+  CHECK_THREADS("free-batch", test_free_batch());
+  CHECK_THREADS("free-batch-abandoned", test_free_batch_abandoned());
 
   CHECK_BODY("heap_aligned1") {
     mi_heap_t* heap = mi_heap_new();
@@ -1773,5 +1777,70 @@ static bool test_heap_transfer_xthread(void) {
   ok = ok && (p != NULL) && mi_heap_contains(transfer_xthread_src, p);
   mi_heap_destroy(transfer_xthread_src);
   mi_heap_destroy(dst);
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// mi_thread_free_batch: batched cross-thread frees
+// ---------------------------------------------------------------------------
+#define BATCH_N  5000
+static void* batch_ps[BATCH_N];
+static bool batch_visit_count(const mi_heap_t* heap, const mi_heap_area_t* area, void* block, size_t block_size, void* arg) {
+  MI_UNUSED(heap); MI_UNUSED(area); MI_UNUSED(block_size);
+  if (block != NULL) { (*(size_t*)arg)++; }
+  return true;
+}
+static size_t batch_live_blocks(mi_heap_t* heap) {
+  size_t count = 0;
+  mi_heap_visit_blocks(heap, true, &batch_visit_count, &count);
+  return count;
+}
+static bool batch_free_fun(void) {
+  mi_thread_free_batch(true);
+  // interleave two halves so the batch changes page often, and free the rest in order
+  for (size_t i = 0; i < BATCH_N/2; i++) { mi_free(batch_ps[i]); mi_free(batch_ps[BATCH_N - 1 - i]); }
+  mi_thread_free_batch(false);   // flushes
+  return true;
+}
+static bool test_free_batch(void) {
+  mi_heap_t* heap = mi_heap_new();
+  if (heap == NULL) return false;
+  for (size_t i = 0; i < BATCH_N; i++) {
+    batch_ps[i] = mi_heap_malloc(heap, 16 + (i % 5) * 16);
+    if (batch_ps[i] == NULL) return false;
+  }
+  bool ok = (batch_live_blocks(heap) == BATCH_N);
+  ok = ok && mi_run_on_thread(&batch_free_fun);
+  mi_heap_collect(heap, true);
+  ok = ok && (batch_live_blocks(heap) == 0);
+  // the memory is reused
+  for (size_t i = 0; i < BATCH_N && ok; i++) { void* p = mi_heap_malloc(heap, 32); ok = (p != NULL); }
+  mi_heap_destroy(heap);
+  return ok;
+}
+
+// frees into pages whose owner thread has terminated (abandoned pages) go through the collect path on flush
+static mi_heap_t* batch_heap = NULL;
+static bool batch_alloc_fun(void) {
+  for (size_t i = 0; i < BATCH_N; i++) {
+    batch_ps[i] = mi_heap_malloc(batch_heap, 24 + (i % 3) * 40);
+    if (batch_ps[i] == NULL) return false;
+  }
+  return true;   // the thread terminates and abandons its pages
+}
+static bool batch_free_main_fun(void) {
+  mi_thread_free_batch(true);
+  for (size_t i = 0; i < BATCH_N; i++) { mi_free(batch_ps[i]); }
+  mi_thread_free_flush();
+  mi_thread_free_batch(false);
+  return true;
+}
+static bool test_free_batch_abandoned(void) {
+  batch_heap = mi_heap_new();
+  if (batch_heap == NULL) return false;
+  bool ok = mi_run_on_thread(&batch_alloc_fun);
+  ok = ok && mi_run_on_thread(&batch_free_main_fun);
+  ok = ok && (batch_live_blocks(batch_heap) == 0);
+  mi_heap_delete(batch_heap);
   return ok;
 }

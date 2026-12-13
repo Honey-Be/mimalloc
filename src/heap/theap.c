@@ -13,6 +13,7 @@ terms of the MIT license. A copy of the license can be found in the file
 #include "mimalloc/util/stats.h"
 #include "mimalloc/util/memid.h"
 #include "mimalloc/alloc/page.h"
+#include "mimalloc/alloc/free.h"      // _mi_free_batch_flush
 #include "mimalloc/arena/arena-alloc.h"
 #include "mimalloc/arena/arena-page.h"   // _mi_heap_qsbr_collect_delayed
 #include "mimalloc/profile/sample-guarded.h"
@@ -191,6 +192,7 @@ void mi_theap_collect(mi_theap_t* theap, bool force) mi_attr_noexcept {
 }
 
 void mi_collect(bool force) mi_attr_noexcept {
+  _mi_free_batch_flush();   // fip-beam: push batched cross-thread frees
   // cannot really collect process wide, just a theap..
   mi_theap_t* const theap = _mi_theap_default_or_main();
   if (mi_theap_is_initialized(theap)) {

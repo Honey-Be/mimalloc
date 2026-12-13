@@ -15,5 +15,6 @@ void          _mi_padding_shrink(const mi_page_t* page, const mi_block_t* block,
 void          _mi_free_subproc_safe(void* p) mi_attr_noexcept;
 size_t        _mi_page_usable_size(const mi_page_t* page, const void* p) mi_attr_noexcept;
 void*         _mi_memtag_canonical(void* p);
+void          _mi_free_batch_flush(void) mi_attr_noexcept;  // fip-beam: push this thread's batched cross-thread frees
 
 #endif
