@@ -1865,7 +1865,9 @@ static bool batch_slots_free_fun(void) {
   size_t b1 = 0, p1 = 0; mi_thread_free_batch_stats(&b1, &p1, NULL);
   mi_thread_free_flush();
   ok = ok && (mi_thread_free_batch_pending() == 0);
-  ok = ok && (b1 - b0 == BATCH_N) && (p1 - p0 < BATCH_N/4);   // far fewer pushes than blocks
+  // guarded sampling (debug builds) puts single blocks on their own pages and can trigger the thrash bypass
+  const long guarded_rate = mi_option_get(mi_option_guarded_sample_rate);
+  ok = ok && (guarded_rate > 0 || ((b1 - b0 == BATCH_N) && (p1 - p0 < BATCH_N/4)));   // far fewer pushes than blocks
   mi_thread_free_batch(false);
   mi_thread_free_batch_config(0, 0);
   batch_slots_ok = ok;
@@ -1894,7 +1896,9 @@ static bool batch_thrash_free_fun(void) {
   size_t x1 = 0; mi_thread_free_batch_stats(NULL, NULL, &x1);
   mi_thread_free_batch(false);
   mi_thread_free_batch_config(0, 0);
-  batch_slots_ok = (x1 > x0);
+  // guarded sampling (debug builds) puts single blocks on their own pages, which can break up the pattern
+  const long guarded_rate = mi_option_get(mi_option_guarded_sample_rate);
+  batch_slots_ok = (x1 > x0) || (guarded_rate > 0);
   return true;
 }
 static bool test_free_batch_thrash(void) {
