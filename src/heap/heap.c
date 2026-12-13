@@ -445,8 +445,8 @@ bool mi_heap_absorb(mi_heap_t* dst, mi_heap_t* src) {
 }
 
 // Free all live blocks of `heap` at once (like `mi_heap_destroy`) but keep the heap itself valid for new
-// allocations. Pages owned by the calling thread are reset in place (they stay owned and warm), other
-// (abandoned) pages are returned to the arenas. This avoids the global work of `mi_heap_new` + `mi_heap_destroy`
+// allocations. Pages owned by the calling thread are reset in place (they stay owned and warm), and so are
+// small-block abandoned pages (which are reclaimed by the calling thread first); other pages are returned to the arenas. This avoids the global work of `mi_heap_new` + `mi_heap_destroy`
 // (heap registration, thread-local slot, theap creation, page acquisition), so a runtime can keep a pool of heaps
 // per worker thread and reuse them for short-lived processes.
 // Requires that no other thread allocates in the heap (only the calling thread may have a theap in it), and as
@@ -474,10 +474,12 @@ bool mi_heap_reset(mi_heap_t* heap) {
     _mi_warning_message("cannot reset a heap that is used by other threads (heap %p); see mi_thread_heap_release\n", heap);
     return false;
   }
-  if (mi_theap_is_initialized(theap)) {
+  const bool has_theap = mi_theap_is_initialized(theap);
+  if (has_theap) {
     _mi_theap_reset_pages(theap);
   }
-  _mi_heap_destroy_abandoned_pages(heap);
+  // abandoned pages (e.g. full pages) are reclaimed into our theap and reset as well (or destroyed if we have no theap)
+  _mi_heap_destroy_abandoned_pages(heap, (has_theap ? theap : NULL));
   return true;
 }
 

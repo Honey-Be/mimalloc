@@ -35,6 +35,7 @@ void          _mi_theap_collect_retired(mi_theap_t* theap, bool force);
 void          _mi_theap_collect_huge_pages(mi_theap_t* theap);
 bool          _mi_theap_page_reclaim(mi_theap_t* theap, mi_page_t* page);  // true if an empty page was freed
 void          _mi_theap_reset_pages(mi_theap_t* theap);                    // free all blocks of the owned pages (see `mi_heap_reset`)
+void          _mi_theap_page_reclaim_reset(mi_theap_t* theap, mi_page_t* page);  // reclaim an abandoned page and reset it (see `mi_heap_reset`)
 #if MI_DEBUG>1
 bool          _mi_page_is_valid(mi_page_t* page);
 #endif

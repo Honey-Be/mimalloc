@@ -19,7 +19,7 @@ bool          _mi_arenas_page_try_reabandon_to_mapped(mi_page_t* page);
 void          _mi_heap_move_pages(mi_heap_t* heap_from, mi_heap_t* heap_to);
 void          _mi_heap_move_pages_ex(mi_heap_t* heap_from, mi_heap_t* heap_to, bool adopt);
 void          _mi_heap_destroy_pages(mi_heap_t* heap_from);
-void          _mi_heap_destroy_abandoned_pages(mi_heap_t* heap);
+void          _mi_heap_destroy_abandoned_pages(mi_heap_t* heap, mi_theap_t* reset_theap);
 
 // The caller must stop all allocation, freeing, and theap lifecycle operations on this heap.
 void          _mi_heap_collect_abandoned(mi_heap_t* heap);

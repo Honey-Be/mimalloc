@@ -192,6 +192,7 @@ typedef struct mi_heap_move_info_s {
   bool        retry;         // set if a page could not be claimed (as it is owned by a concurrent free)
   bool        adopt;         // adopt moved pages into `theap_target` (owned by the calling thread) instead of abandoning them
   bool        skip_owned;    // skip pages that are owned by a theap (only destroy abandoned pages; see `mi_heap_reset`)
+  mi_theap_t* reset_theap;   // if set, reclaim suitable abandoned pages into this theap and reset them in place (see `mi_heap_reset`)
 } mi_heap_move_info_t;
 
 // Free, destroy, or move an owned abandoned page to the target heap
@@ -206,6 +207,15 @@ static void mi_heap_move_page(const mi_heap_move_info_t* info, mi_page_t* page) 
   _mi_page_free_collect(page, true);  // collect cross-thread frees so `used` is precise
   _mi_page_qsbr_clear(page);          // deletion requires an unprotected heap; destruction requires no readers
   _mi_arenas_page_unabandon(page, NULL);
+
+  mi_theap_t* const reset_theap = info->reset_theap;
+  if (reset_theap != NULL && page->memid.memkind == MI_MEM_ARENA && !mi_page_is_singleton(page) &&
+      page->block_size <= MI_MAX_RECLAIM_OBJ_SIZE && _mi_arena_memid_is_suitable(page->memid, heap->exclusive_arena))
+  {
+    // reset: keep the page (warm) in the calling thread instead of returning it to the arena
+    _mi_theap_page_reclaim_reset(reset_theap, page);
+    return;
+  }
 
   if (mi_page_used(page)==0) {
     // free the page
@@ -337,7 +347,7 @@ static void mi_heap_move_pages(mi_heap_t* heap, mi_heap_t* heap_target, bool ado
   #if MI_QSBR
   mi_assert_internal(mi_atomic_load_ptr_relaxed(mi_page_t, &heap->qsbr_delayed) == NULL);  // delayed pages are owned and cannot be claimed
   #endif
-  mi_heap_move_info_t info = { heap, heap_target, (heap_target != NULL ? _mi_heap_theap(heap_target) : NULL), false, adopt && heap_target != NULL, false };
+  mi_heap_move_info_t info = { heap, heap_target, (heap_target != NULL ? _mi_heap_theap(heap_target) : NULL), false, adopt && heap_target != NULL, false, NULL };
   do {
     info.retry = false;
     mi_forall_arenas(heap, NULL, 0, &mi_heap_move_arena_pages, &info, NULL);
@@ -367,10 +377,12 @@ void _mi_heap_move_pages_ex(mi_heap_t* heap_from, mi_heap_t* heap_to, bool adopt
 }
 
 // Destroy all abandoned pages of a live heap but leave the pages owned by the calling thread (see `mi_heap_reset`).
+// If `reset_theap` is given, suitable abandoned pages are reclaimed into it and reset in place instead.
 // The caller guarantees that no other thread owns pages of this heap or allocates in it.
-void _mi_heap_destroy_abandoned_pages(mi_heap_t* heap) {
+void _mi_heap_destroy_abandoned_pages(mi_heap_t* heap, mi_theap_t* reset_theap) {
   if (mi_is_heap_main(heap)) return;
-  mi_heap_move_info_t info = { heap, NULL, NULL, false, false, true };
+  if (reset_theap != NULL && !mi_theap_is_initialized(reset_theap)) { reset_theap = NULL; }
+  mi_heap_move_info_t info = { heap, NULL, NULL, false, false, true, reset_theap };
   do {
     info.retry = false;
     mi_forall_arenas(heap, NULL, 0, &mi_heap_move_arena_pages, &info, NULL);

@@ -806,6 +806,20 @@ static void mi_page_reset(mi_theap_t* theap, mi_page_queue_t* pq, mi_page_t* pag
   mi_assert_expensive(_mi_page_is_valid(page));
 }
 
+// Reclaim a claimed and unabandoned page of the theap's heap and reset it in place (see `mi_heap_reset`).
+void _mi_theap_page_reclaim_reset(mi_theap_t* theap, mi_page_t* page) {
+  mi_assert_internal(mi_page_is_owned(page));
+  mi_assert_internal(!mi_page_is_abandoned_mapped(page));
+  mi_assert_internal(mi_theap_is_initialized(theap));
+  mi_assert_internal(mi_page_heap(page) == mi_theap_heap(theap));
+  mi_assert_internal(page->next == NULL && page->prev == NULL);
+  if (mi_page_is_in_full(page)) { mi_page_set_in_full(page, false); }
+  mi_page_set_theap(page, theap);
+  mi_page_queue_t* const pq = mi_theap_page_queue_of(theap, page);
+  mi_page_queue_push_at_end(theap, pq, page);
+  mi_page_reset(theap, pq, page);
+}
+
 // Reset all pages owned by `theap` (see `mi_heap_reset`).
 void _mi_theap_reset_pages(mi_theap_t* theap) {
   if (theap == NULL || !mi_theap_is_initialized(theap)) return;
